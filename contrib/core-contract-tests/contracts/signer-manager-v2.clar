@@ -820,7 +820,9 @@
         })
     )
     (let ((l1-fee (get l1-fee l1)))
-        (asserts! (> amount (+ l1-fee DUST_LIMIT)) ERR_BELOW_DUST_LIMIT)
+        (asserts! (and (> amount l1-fee) (> (- amount l1-fee) DUST_LIMIT))
+            ERR_BELOW_DUST_LIMIT
+        )
         (asserts!
             (or (is-eq contract-caller staker) (>= amount (get min-claim l1)))
             ERR_BELOW_MIN_CLAIM

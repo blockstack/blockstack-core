@@ -354,6 +354,16 @@ test('L1 payouts below l1-fee plus dust are rejected up front', () => {
   expect(rov(signerManagerV2.getPendingPayout(alice))).toBe(total);
 });
 
+test('a max l1-fee fails with a coded dust error, not an overflow', () => {
+  stake(alice, randomPayoutConfig({ l1Fee: 2n ** 128n - 1n, minClaim: 0n }));
+  const total = claimCycle(1n, 2000n);
+  txOk(signerManagerV2.settleStakerRewards(alice, 1n, null), alice);
+  expect(txErr(signerManagerV2.payout(alice), alice).value).toBe(
+    signerManagerV2Errors.ERR_BELOW_DUST_LIMIT,
+  );
+  expect(rov(signerManagerV2.getPendingPayout(alice))).toBe(total);
+});
+
 test('sub-dust cycles accumulate in pending until one payout clears', () => {
   stake(alice, randomPayoutConfig({ l1Fee: 100n, minClaim: 0n }));
   const first = claimCycle(1n, 700n);
