@@ -68,6 +68,8 @@
 (define-constant ERR_ADMIN_UNCHANGED (err u1021))
 ;; A payout or fee recipient is from another network, or is this contract.
 (define-constant ERR_INVALID_RECIPIENT (err u1022))
+;; `register-self` was given a signer manager other than this contract.
+(define-constant ERR_INVALID_SIGNER_MANAGER (err u1023))
 
 (define-constant DUST_LIMIT u546)
 
@@ -226,6 +228,9 @@
         ;; settles via `settle-staker-rewards`; reserve it so it is not sweepable.
         (reserve-rewards reward-cycle none (get earned (get stx-rewards result)))
         (fold reserve-bond-rewards (get bond-rewards result) reward-cycle)
+        (var-set unclaimed-staker-rewards
+            (+ (var-get unclaimed-staker-rewards) (get total-rewards result))
+        )
         (map-insert fee-bips-for-cycle reward-cycle (var-get fees-bips))
         (print {
             topic: "claim-rewards",
@@ -335,7 +340,7 @@
 ;; Pay the full pending balance to the staker's configured destination.
 (define-public (payout (staker principal))
     (let (
-            (amount (get-pending-payout staker))
+            (amount (try! (debit-pending staker)))
             (config (default-to {
                 l1-withdrawal: none,
                 sbtc-recipient: none,
@@ -343,7 +348,6 @@
                 (map-get? payout-configs staker)
             ))
         )
-        (try! (debit-pending staker amount))
         (let ((withdrawal-request (match (get l1-withdrawal config)
                 l1 (some (try! (initiate-withdrawal staker amount l1)))
                 (begin
@@ -416,7 +420,7 @@
         (sbtc-recipient (optional principal))
     )
     (begin
-        (try! (authorize-staker))
+        (try! (authorize-direct-caller))
         (let ((config {
                 l1-withdrawal: l1-withdrawal,
                 sbtc-recipient: sbtc-recipient,
@@ -434,7 +438,7 @@
 
 (define-public (clear-payout-config)
     (begin
-        (try! (authorize-staker))
+        (try! (authorize-direct-caller))
         (print {
             topic: "clear-payout-config",
             staker: tx-sender,
@@ -481,13 +485,13 @@
         (map-delete withdrawal-requests request-id)
         ;; Request is settled: drop it from the outstanding staker liability.
         (var-set withdrawal-liability (- (var-get withdrawal-liability) refund))
+        (credit-pending staker refund)
         (print {
             topic: "reclaim-failed-withdrawal",
             request-id: request-id,
             staker: staker,
             amount-sats: refund,
         })
-        (credit-pending staker refund)
         (ok true)
     )
 )
@@ -566,33 +570,33 @@
         (try! (authorize-admin))
         (asserts! (not (is-eq enabled was-enabled)) ERR_ADMIN_UNCHANGED)
         (asserts! (or enabled (> count u1)) ERR_LAST_ADMIN)
-        (print {
-            topic: "update-admin",
-            admin: admin,
-            enabled: enabled,
-        })
         (var-set admin-count
             (if enabled
                 (+ count u1)
                 (- count u1)
             ))
         (map-set admins admin enabled)
+        (print {
+            topic: "update-admin",
+            admin: admin,
+            enabled: enabled,
+        })
         (ok admin)
     )
 )
 
 ;; Update the fees taken from rewards
 (define-public (update-fees (new-fees uint))
-    (begin
+    (let ((old-fees (var-get fees-bips)))
         (try! (authorize-admin))
         (asserts! (< new-fees MAX_BIPS) ERR_INVALID_FEES_BIPS)
         (asserts! (<= new-fees (var-get max-fees-bips)) ERR_FEES_ABOVE_MAX)
+        (var-set fees-bips new-fees)
         (print {
             topic: "update-fees",
-            old-fees: (var-get fees-bips),
+            old-fees: old-fees,
             new-fees: new-fees,
         })
-        (var-set fees-bips new-fees)
         (ok true)
     )
 )
@@ -600,16 +604,16 @@
 ;; Permanently cap the fee rate. The cap can only be lowered, and not below
 ;; the current fee rate.
 (define-public (set-max-fees (new-max uint))
-    (begin
+    (let ((old-max (var-get max-fees-bips)))
         (try! (authorize-admin))
-        (asserts! (<= new-max (var-get max-fees-bips)) ERR_MAX_FEES_INCREASE)
+        (asserts! (<= new-max old-max) ERR_MAX_FEES_INCREASE)
         (asserts! (>= new-max (var-get fees-bips)) ERR_FEES_ABOVE_MAX)
+        (var-set max-fees-bips new-max)
         (print {
             topic: "set-max-fees",
-            old-max: (var-get max-fees-bips),
+            old-max: old-max,
             new-max: new-max,
         })
-        (var-set max-fees-bips new-max)
         (ok true)
     )
 )
@@ -664,20 +668,13 @@
         (try! (authorize-admin))
         (try! (check-valid-recipient recipient))
         (asserts! (<= amount fees) ERR_INSUFFICIENT_FEES)
+        (var-set earned-fees (- fees amount))
+        (try! (transfer-sbtc amount recipient))
         (print {
             topic: "withdraw-fees",
             amount-sats: amount,
             recipient: recipient,
         })
-        (var-set earned-fees (- fees amount))
-        (try! (as-contract?
-            ((with-ft 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                "sbtc-token" amount
-            ))
-            (try! (contract-call? 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                transfer amount tx-sender recipient none
-            ))
-        ))
         (ok amount)
     )
 )
@@ -718,19 +715,12 @@
         (try! (authorize-admin))
         (try! (check-valid-recipient recipient))
         (asserts! (> sweepable u0) ERR_NO_REFUNDS)
+        (try! (transfer-sbtc sweepable recipient))
         (print {
             topic: "sweep-fee-refunds",
             amount-sats: sweepable,
             recipient: recipient,
         })
-        (try! (as-contract?
-            ((with-ft 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                "sbtc-token" sweepable
-            ))
-            (try! (contract-call? 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                transfer sweepable tx-sender recipient none
-            ))
-        ))
         (ok sweepable)
     )
 )
@@ -745,6 +735,9 @@
     )
     (begin
         (try! (authorize-admin))
+        (asserts! (is-eq (contract-of signer-manager) current-contract)
+            ERR_INVALID_SIGNER_MANAGER
+        )
         (try! (contract-call? 'ST000000000000000000002AMW42H.pox-5 grant-signer-key
             signer-key current-contract auth-id signer-sig
         ))
@@ -779,7 +772,8 @@
     (var-get admin-count)
 )
 
-(define-private (authorize-staker)
+;; The caller signed the transaction directly, not through another contract.
+(define-private (authorize-direct-caller)
     (ok (asserts! (is-eq contract-caller tx-sender) ERR_UNAUTHORIZED_CALLER))
 )
 
@@ -796,9 +790,6 @@
             (+ (default-to u0 (map-get? unclaimed-staker-rewards-for-cycle key))
                 amount
             ))
-        (var-set unclaimed-staker-rewards
-            (+ (var-get unclaimed-staker-rewards) amount)
-        )
     )
 )
 
@@ -828,16 +819,13 @@
     )
 )
 
-(define-private (debit-pending
-        (staker principal)
-        (amount uint)
-    )
-    (let ((pending (get-pending-payout staker)))
-        (asserts! (and (> amount u0) (<= amount pending))
-            ERR_INSUFFICIENT_PENDING
-        )
-        (map-set pending-payouts staker (- pending amount))
-        (ok (var-set total-pending (- (var-get total-pending) amount)))
+;; Zero the staker's whole pending balance and return it.
+(define-private (debit-pending (staker principal))
+    (let ((amount (get-pending-payout staker)))
+        (asserts! (> amount u0) ERR_INSUFFICIENT_PENDING)
+        (map-delete pending-payouts staker)
+        (var-set total-pending (- (var-get total-pending) amount))
+        (ok amount)
     )
 )
 

@@ -10,6 +10,7 @@ import {
   registerSignerManagerV2,
   signerManagerV2,
   signerManagerV2Errors,
+  testSigner,
 } from './pox-5-helpers';
 
 const deployer = accounts.deployer.address;
@@ -148,6 +149,20 @@ test('sbtc and fee recipients must be on this network and not the manager', () =
     signerManagerV2.setPayoutConfig({ l1Withdrawal: null, sbtcRecipient: bob }),
     alice,
   );
+});
+
+test('register-self rejects a signer manager other than itself', () => {
+  expect(
+    txErr(
+      signerManagerV2.registerSelf({
+        signerManager: testSigner.identifier,
+        signerKey: new Uint8Array(33),
+        authId: 2n,
+        signerSig: new Uint8Array(65),
+      }),
+      deployer,
+    ).value,
+  ).toBe(signerManagerV2Errors.ERR_INVALID_SIGNER_MANAGER);
 });
 
 test('configs with both l1-withdrawal and sbtc-recipient are rejected', () => {

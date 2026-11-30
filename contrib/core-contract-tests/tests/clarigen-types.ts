@@ -11003,14 +11003,14 @@ export const contracts = {
         args: [],
         outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
       } as TypedAbiFunction<[], Response<boolean, bigint>>,
-      authorizePox5: {
-        name: 'authorize-pox-5',
+      authorizeDirectCaller: {
+        name: 'authorize-direct-caller',
         access: 'private',
         args: [],
         outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
       } as TypedAbiFunction<[], Response<boolean, bigint>>,
-      authorizeStaker: {
-        name: 'authorize-staker',
+      authorizePox5: {
+        name: 'authorize-pox-5',
         access: 'private',
         args: [],
         outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
@@ -11033,17 +11033,11 @@ export const contracts = {
       debitPending: {
         name: 'debit-pending',
         access: 'private',
-        args: [
-          { name: 'staker', type: 'principal' },
-          { name: 'amount', type: 'uint128' },
-        ],
-        outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
+        args: [{ name: 'staker', type: 'principal' }],
+        outputs: { type: { response: { ok: 'uint128', error: 'uint128' } } },
       } as TypedAbiFunction<
-        [
-          staker: TypedAbiArg<string, 'staker'>,
-          amount: TypedAbiArg<number | bigint, 'amount'>,
-        ],
-        Response<boolean, bigint>
+        [staker: TypedAbiArg<string, 'staker'>],
+        Response<bigint, bigint>
       >,
       initiateWithdrawal: {
         name: 'initiate-withdrawal',
@@ -12130,6 +12124,16 @@ export const contracts = {
         },
         access: 'constant',
       } as TypedAbiVariable<Response<null, bigint>>,
+      ERR_INVALID_SIGNER_MANAGER: {
+        name: 'ERR_INVALID_SIGNER_MANAGER',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
       ERR_LAST_ADMIN: {
         name: 'ERR_LAST_ADMIN',
         type: {
@@ -12336,6 +12340,10 @@ export const contracts = {
       ERR_INVALID_RECIPIENT: {
         isOk: false,
         value: 1_022n,
+      },
+      ERR_INVALID_SIGNER_MANAGER: {
+        isOk: false,
+        value: 1_023n,
       },
       ERR_LAST_ADMIN: {
         isOk: false,
