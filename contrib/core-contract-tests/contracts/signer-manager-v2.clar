@@ -66,6 +66,8 @@
 (define-constant ERR_INSUFFICIENT_RESERVE (err u1020))
 ;; `update-admin` would not change the admin's status.
 (define-constant ERR_ADMIN_UNCHANGED (err u1021))
+;; A payout or fee recipient is from another network, or is this contract.
+(define-constant ERR_INVALID_RECIPIENT (err u1022))
 
 (define-constant DUST_LIMIT u546)
 
@@ -660,6 +662,7 @@
     )
     (let ((fees (var-get earned-fees)))
         (try! (authorize-admin))
+        (try! (check-valid-recipient recipient))
         (asserts! (<= amount fees) ERR_INSUFFICIENT_FEES)
         (print {
             topic: "withdraw-fees",
@@ -713,6 +716,7 @@
             ))
         )
         (try! (authorize-admin))
+        (try! (check-valid-recipient recipient))
         (asserts! (> sweepable u0) ERR_NO_REFUNDS)
         (print {
             topic: "sweep-fee-refunds",
@@ -957,8 +961,20 @@
             )
             (check-pox-addr (get pox-addr l1))
         )
-        (ok true)
+        (match (get sbtc-recipient config)
+            recipient (check-valid-recipient recipient)
+            (ok true)
+        )
     )
+)
+
+;; sBTC sent to a principal from another network can never move again, and a
+;; transfer from this contract to itself fails.
+(define-read-only (check-valid-recipient (recipient principal))
+    (ok (asserts!
+        (and (is-standard recipient) (not (is-eq recipient current-contract)))
+        ERR_INVALID_RECIPIENT
+    ))
 )
 
 (define-read-only (get-payout-config (staker principal))

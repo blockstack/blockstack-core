@@ -11659,6 +11659,15 @@ export const contracts = {
         ],
         Response<boolean, bigint>
       >,
+      checkValidRecipient: {
+        name: 'check-valid-recipient',
+        access: 'read_only',
+        args: [{ name: 'recipient', type: 'principal' }],
+        outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
+      } as TypedAbiFunction<
+        [recipient: TypedAbiArg<string, 'recipient'>],
+        Response<boolean, bigint>
+      >,
       getAdminCount: {
         name: 'get-admin-count',
         access: 'read_only',
@@ -12111,6 +12120,16 @@ export const contracts = {
         },
         access: 'constant',
       } as TypedAbiVariable<Response<null, bigint>>,
+      ERR_INVALID_RECIPIENT: {
+        name: 'ERR_INVALID_RECIPIENT',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
       ERR_LAST_ADMIN: {
         name: 'ERR_LAST_ADMIN',
         type: {
@@ -12313,6 +12332,10 @@ export const contracts = {
       ERR_INVALID_POX_ADDR: {
         isOk: false,
         value: 1_004n,
+      },
+      ERR_INVALID_RECIPIENT: {
+        isOk: false,
+        value: 1_022n,
       },
       ERR_LAST_ADMIN: {
         isOk: false,

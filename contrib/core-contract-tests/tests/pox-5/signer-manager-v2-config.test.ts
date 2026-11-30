@@ -126,6 +126,30 @@ test('a zero-length pox-addr version is rejected', () => {
   expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
 });
 
+test('sbtc and fee recipients must be on this network and not the manager', () => {
+  const mainnet = 'SP2J6ZY48GV1EZ5V2V5RB9MP66SW86PYKKNRV9EJ7';
+  for (const recipient of [mainnet, signerManagerV2.identifier]) {
+    const config = { l1Withdrawal: null, sbtcRecipient: recipient };
+    expect(txErr(stake(payoutConfigCalldata(config)), alice).value).toBe(
+      signerManagerV2Errors.ERR_INVALID_RECIPIENT,
+    );
+    expect(txErr(signerManagerV2.setPayoutConfig(config), alice).value).toBe(
+      signerManagerV2Errors.ERR_INVALID_RECIPIENT,
+    );
+    expect(
+      txErr(signerManagerV2.withdrawFees(0n, recipient), deployer).value,
+    ).toBe(signerManagerV2Errors.ERR_INVALID_RECIPIENT);
+    expect(
+      txErr(signerManagerV2.sweepFeeRefunds(recipient), deployer).value,
+    ).toBe(signerManagerV2Errors.ERR_INVALID_RECIPIENT);
+  }
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+  txOk(
+    signerManagerV2.setPayoutConfig({ l1Withdrawal: null, sbtcRecipient: bob }),
+    alice,
+  );
+});
+
 test('configs with both l1-withdrawal and sbtc-recipient are rejected', () => {
   const config = {
     ...randomPayoutConfig({ l1Fee: 100n, minClaim: 0n }),
