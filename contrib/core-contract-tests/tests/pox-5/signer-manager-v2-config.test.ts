@@ -97,6 +97,21 @@ test('malformed calldata and pox-addrs are rejected', () => {
   expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
 });
 
+test('a zero-length pox-addr version is rejected', () => {
+  const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
+  config.l1Withdrawal!.poxAddr.version = new Uint8Array([]);
+  expect(
+    rovErr(signerManagerV2.checkPoxAddr(config.l1Withdrawal!.poxAddr)),
+  ).toBe(signerManagerV2Errors.ERR_INVALID_POX_ADDR);
+  expect(txErr(stake(payoutConfigCalldata(config)), alice).value).toBe(
+    signerManagerV2Errors.ERR_INVALID_POX_ADDR,
+  );
+  expect(txErr(signerManagerV2.setPayoutConfig(config), alice).value).toBe(
+    signerManagerV2Errors.ERR_INVALID_POX_ADDR,
+  );
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+});
+
 test('configs with both l1-withdrawal and sbtc-recipient are rejected', () => {
   const config = {
     ...randomPayoutConfig({ l1Fee: 100n, minClaim: 0n }),

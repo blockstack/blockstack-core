@@ -974,10 +974,13 @@
     hashbytes: (buff 32),
 }))
     (ok (asserts!
-        (is-ok (contract-call?
-            'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-withdrawal
-            validate-recipient pox-addr
-        ))
+        (and
+            (is-eq (len (get version pox-addr)) u1)
+            (is-ok (contract-call?
+                'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-withdrawal
+                validate-recipient pox-addr
+            ))
+        )
         ERR_INVALID_POX_ADDR
     ))
 )
