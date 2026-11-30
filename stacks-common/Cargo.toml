@@ -32,7 +32,6 @@ chrono = { version = "0.4.41", default-features = false, features = ["clock"] }
 curve25519-dalek = { version = "4.1.3", default-features = false, features = ["serde"] }
 ed25519-dalek = { workspace = true }
 hashbrown = { workspace = true }
-lazy_static = { workspace = true }
 ripemd = { workspace = true }
 serde = { workspace = true , features = ["derive"] }
 serde_derive = { workspace = true }
@@ -51,7 +50,7 @@ rand = { workspace = true, optional = true }
 slog-json = { version = "2.3.0", default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
-nix = {version = "0.23", default-features = false, optional = true}
+nix = { workspace = true, features = ["fs", "signal"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = [
