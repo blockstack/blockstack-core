@@ -187,6 +187,11 @@
             calldata
             (let ((config (try! (parse-payout-config calldata))))
                 (try! (check-payout-config config))
+                (print {
+                    topic: "set-payout-config",
+                    staker: staker,
+                    config: config,
+                })
                 (ok (map-set payout-configs staker config))
             )
             ;; Omitting calldata leaves the staker's payout config unchanged.
@@ -213,6 +218,12 @@
         (reserve-rewards reward-cycle none (get earned (get stx-rewards result)))
         (fold reserve-bond-rewards (get bond-rewards result) reward-cycle)
         (map-insert fee-bips-for-cycle reward-cycle (var-get fees-bips))
+        (print {
+            topic: "claim-rewards",
+            reward-cycle: reward-cycle,
+            fee-bips: (get-fee-bips-for-cycle reward-cycle),
+            total-rewards: (get total-rewards result),
+        })
         (ok result)
     )
 )
@@ -303,6 +314,7 @@
             reward-cycle: reward-cycle,
             bond-index: bond-index,
             amount-sats: amount,
+            fee-sats: fee,
         })
         (ok {
             gross: amount,
@@ -337,6 +349,7 @@
                 staker: staker,
                 amount-sats: amount,
                 withdrawal-request: withdrawal-request,
+                config: config,
             })
             (ok {
                 amount: amount,

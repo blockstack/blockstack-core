@@ -281,6 +281,76 @@ test('bond registration and bond updates store payout-config calldata', () => {
   expect(rov(signerManagerV2.getPayoutConfig(bob))).toEqual(bobConfig);
 });
 
+// The manager's print events with `topic`, decoded.
+function managerPrints(
+  events: Parameters<typeof filterEvents>[0],
+  topic: string,
+) {
+  return filterEvents(events, CoreNodeEventType.ContractEvent)
+    .filter((e) => e.data.contract_identifier === signerManagerV2.identifier)
+    .map((e) => cvToValue(e.data.value))
+    .filter((print) => print.topic === topic);
+}
+
+test('config, claim, settle and payout events carry the full details', () => {
+  const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
+  const staked = txOk(
+    pox5.stake({
+      signerManager: signerManagerV2.identifier,
+      amountUstx: stxToUStx(50_000),
+      numCycles: 3n,
+      startBurnHt: simnet.burnBlockHeight,
+      signerCalldata: payoutConfigCalldata(config),
+    }),
+    alice,
+  );
+  expect(managerPrints(staked.events, 'set-payout-config')).toEqual([
+    { topic: 'set-payout-config', staker: alice, config },
+  ]);
+
+  txOk(signerManagerV2.updateFees(1000n), deployer);
+  sbtcTransfer(2000n, deployer, pox5.identifier);
+  mineUntil(rov(pox5.rewardCycleToBurnHeight(1n)) + HALF_CYCLE_LENGTH);
+  txOk(pox5.calculateRewards([]), deployer);
+  const claimed = txOk(signerManagerV2.claimRewards([], 1n), deployer);
+  const gross = claimed.value.totalRewards;
+  expect(managerPrints(claimed.events, 'claim-rewards')).toEqual([
+    {
+      topic: 'claim-rewards',
+      rewardCycle: 1n,
+      feeBips: 1000n,
+      totalRewards: gross,
+    },
+  ]);
+
+  const fee = (gross * 1000n) / BASIS_POINTS;
+  const settled = txOk(
+    signerManagerV2.settleStakerRewards(alice, 1n, null),
+    bob,
+  );
+  expect(managerPrints(settled.events, 'settle-staker-rewards')).toEqual([
+    {
+      topic: 'settle-staker-rewards',
+      staker: alice,
+      rewardCycle: 1n,
+      bondIndex: null,
+      amountSats: gross,
+      feeSats: fee,
+    },
+  ]);
+
+  const paid = txOk(signerManagerV2.payout(alice), alice);
+  expect(managerPrints(paid.events, 'payout')).toEqual([
+    {
+      topic: 'payout',
+      staker: alice,
+      amountSats: gross - fee,
+      withdrawalRequest: 1n,
+      config,
+    },
+  ]);
+});
+
 test('payout pays sBTC to the staker, or to their sbtc-recipient', () => {
   stake(alice);
   stake(bob, { l1Withdrawal: null, sbtcRecipient: charlie });
