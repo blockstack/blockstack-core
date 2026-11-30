@@ -22,10 +22,9 @@ rand_chacha = { workspace = true }
 serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true }
-secp256k1 = "0.24.3"
-sha2 = "0.10"
+secp256k1 = { workspace = true, features = ["default"] }
 hmac = "0.12"
-ripemd = "0.1.1"
+ripemd = { workspace = true, features = ["default"] }
 regex = "1"
 mio = "0.6"
 lazy_static = "1.4.0"
@@ -45,9 +44,6 @@ siphasher = "0.3.7"
 rusqlite = { workspace = true }
 time = "0.3.41"
 toml = { workspace = true }
-
-[target.'cfg(unix)'.dependencies]
-nix = "0.23"
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["consoleapi", "handleapi", "synchapi", "winbase"] }
@@ -86,15 +82,17 @@ monitoring_prom = ["prometheus"]
 slog_json = ["stacks-common/slog_json", "clarity/slog_json", "pox-locking/slog_json"]
 testing = ["chrono", "stacks-common/testing", "stacks-marf/testing", "clarity/testing"]
 profiler = ["perf-event2"]
+# Runtime benchmark controls (e.g. `/bench` RPCs)
+bench-hooks = []
 
 [target.'cfg(all(target_os = "linux", target_arch = "x86_64"))'.dependencies]
 perf-event2 = { version = "0.7.4", optional = true }
 
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"), not(any(target_os="windows"))))'.dependencies]
-sha2 = { version = "0.10", features = ["asm"] }
+sha2 = { workspace = true, features = ["asm"] }
 
 [target.'cfg(any(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")), any(target_os="windows")))'.dependencies]
-sha2 = { version = "0.10" }
+sha2 = { workspace = true }
 
 [package.metadata.pinny]
 allowed = ["t_prop"]
