@@ -62,6 +62,8 @@
 ;; The staker has rewards in pox-5, but the cycle's reserve does not cover
 ;; them. More may need to be pulled with `claim-rewards`.
 (define-constant ERR_INSUFFICIENT_RESERVE (err u1020))
+;; `update-admin` would not change the admin's status.
+(define-constant ERR_ADMIN_UNCHANGED (err u1021))
 
 (define-constant DUST_LIMIT u546)
 
@@ -530,26 +532,17 @@
             (count (var-get admin-count))
         )
         (try! (authorize-admin))
-        (asserts!
-            (or
-                enabled
-                (not was-enabled)
-                (> count u1)
-            )
-            ERR_LAST_ADMIN
-        )
+        (asserts! (not (is-eq enabled was-enabled)) ERR_ADMIN_UNCHANGED)
+        (asserts! (or enabled (> count u1)) ERR_LAST_ADMIN)
         (print {
             topic: "update-admin",
             admin: admin,
             enabled: enabled,
         })
         (var-set admin-count
-            (if (is-eq enabled was-enabled)
-                count
-                (if enabled
-                    (+ count u1)
-                    (- count u1)
-                )
+            (if enabled
+                (+ count u1)
+                (- count u1)
             ))
         (map-set admins admin enabled)
         (ok admin)

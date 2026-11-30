@@ -241,9 +241,13 @@ test('the last admin cannot remove themselves', () => {
     txErr(signerManagerV2.updateAdmin(deployer, false), deployer).value,
   ).toBe(signerManagerV2Errors.ERR_LAST_ADMIN);
 
-  // Re-enabling an existing admin or disabling a non-admin is a no-op.
-  txOk(signerManagerV2.updateAdmin(deployer, true), deployer);
-  txOk(signerManagerV2.updateAdmin(bob, false), deployer);
+  // Re-enabling an existing admin or disabling a non-admin is rejected.
+  expect(
+    txErr(signerManagerV2.updateAdmin(deployer, true), deployer).value,
+  ).toBe(signerManagerV2Errors.ERR_ADMIN_UNCHANGED);
+  expect(txErr(signerManagerV2.updateAdmin(bob, false), deployer).value).toBe(
+    signerManagerV2Errors.ERR_ADMIN_UNCHANGED,
+  );
   expect(rov(signerManagerV2.getAdminCount())).toBe(1n);
 
   txOk(signerManagerV2.updateAdmin(alice, true), deployer);

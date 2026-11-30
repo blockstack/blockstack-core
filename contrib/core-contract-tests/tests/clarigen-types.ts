@@ -12001,6 +12001,16 @@ export const contracts = {
         type: 'uint128',
         access: 'constant',
       } as TypedAbiVariable<bigint>,
+      ERR_ADMIN_UNCHANGED: {
+        name: 'ERR_ADMIN_UNCHANGED',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
       ERR_BELOW_DUST_LIMIT: {
         name: 'ERR_BELOW_DUST_LIMIT',
         type: {
@@ -12260,6 +12270,10 @@ export const contracts = {
     },
     constants: {
       DUST_LIMIT: 546n,
+      ERR_ADMIN_UNCHANGED: {
+        isOk: false,
+        value: 1_021n,
+      },
       ERR_BELOW_DUST_LIMIT: {
         isOk: false,
         value: 1_014n,
