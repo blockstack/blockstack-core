@@ -1,0 +1,1 @@
+Starting in Epoch 4.2, `secp256k1-verify` and `secp256r1-verify` evaluate their `public-key` argument before returning `false` for a signature with an unsupported length or recovery id, consistent with other built-in functions that evaluate all of their arguments. Return values are unchanged; blocks from earlier epochs replay with the previous evaluation order.

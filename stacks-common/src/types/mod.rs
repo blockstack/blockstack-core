@@ -964,6 +964,12 @@ impl StacksEpochId {
         self >= &StacksEpochId::Epoch41
     }
 
+    /// Whether `secp256k1-verify` and `secp256r1-verify` evaluate their `public-key`
+    /// argument before returning `false` for a malformed signature.
+    pub fn evaluates_verify_public_key_on_malformed_signature(&self) -> bool {
+        self >= &StacksEpochId::Epoch42
+    }
+
     /// Whether a trait-based `contract-call?` reads a trait defined by the calling
     /// contract from its own context, so the call works while that contract deploys.
     pub fn supports_local_trait_lookup(&self) -> bool {

@@ -223,22 +223,7 @@ pub fn special_secp256k1_verify(
 
     let param1 = eval(&args[1], exec_state, invoke_ctx, context)?;
     let signature = match param1.as_ref() {
-        Value::Sequence(SequenceData::Buffer(BuffData { data })) => {
-            if data.len() > 65 {
-                return Err(RuntimeCheckErrorKind::TypeValueError(
-                    Box::new(TypeSignature::BUFFER_65),
-                    param1.as_ref().to_error_string(),
-                )
-                .into());
-            }
-            if data.len() < 64 {
-                return Ok(Value::Bool(false));
-            }
-            if data.len() == 65 && data[64] > 3 {
-                return Ok(Value::Bool(false));
-            }
-            data
-        }
+        Value::Sequence(SequenceData::Buffer(BuffData { data })) if data.len() <= 65 => data,
         _ => {
             return Err(RuntimeCheckErrorKind::TypeValueError(
                 Box::new(TypeSignature::BUFFER_65),
@@ -247,8 +232,19 @@ pub fn special_secp256k1_verify(
             .into());
         }
     };
+    let malformed_signature = signature.len() < 64 || (signature.len() == 65 && signature[64] > 3);
+    if malformed_signature
+        && !exec_state
+            .epoch()
+            .evaluates_verify_public_key_on_malformed_signature()
+    {
+        return Ok(Value::Bool(false));
+    }
 
     let param2 = eval(&args[2], exec_state, invoke_ctx, context)?;
+    if malformed_signature {
+        return Ok(Value::Bool(false));
+    }
     let pubkey = match param2.as_ref() {
         Value::Sequence(SequenceData::Buffer(BuffData { data })) if data.len() == 33 => data,
         _ => {
@@ -297,12 +293,7 @@ pub fn special_secp256r1_verify(
         .ok_or(RuntimeCheckErrorKind::IncorrectArgumentCount(1, 3))?;
     let signature_value = eval(arg1, exec_state, invoke_ctx, context)?;
     let signature = match signature_value.as_ref() {
-        Value::Sequence(SequenceData::Buffer(BuffData { data })) if data.len() <= 64 => {
-            if data.len() != 64 {
-                return Ok(Value::Bool(false));
-            }
-            data
-        }
+        Value::Sequence(SequenceData::Buffer(BuffData { data })) if data.len() <= 64 => data,
         _ => {
             return Err(RuntimeCheckErrorKind::TypeValueError(
                 Box::new(TypeSignature::BUFFER_64),
@@ -311,11 +302,22 @@ pub fn special_secp256r1_verify(
             .into());
         }
     };
+    let malformed_signature = signature.len() != 64;
+    if malformed_signature
+        && !exec_state
+            .epoch()
+            .evaluates_verify_public_key_on_malformed_signature()
+    {
+        return Ok(Value::Bool(false));
+    }
 
     let arg2 = args
         .get(2)
         .ok_or(RuntimeCheckErrorKind::IncorrectArgumentCount(2, 3))?;
     let pubkey_value = eval(arg2, exec_state, invoke_ctx, context)?;
+    if malformed_signature {
+        return Ok(Value::Bool(false));
+    }
     let pubkey = match pubkey_value.as_ref() {
         Value::Sequence(SequenceData::Buffer(BuffData { data })) if data.len() == 33 => data,
         _ => {
