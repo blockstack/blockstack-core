@@ -589,6 +589,10 @@
     )
 )
 
+;; Enable or disable allowlist functionality.
+;; Note that enabling the allowlist does not unstake existing
+;; stakers, but it will prevent existing stackers from extending
+;; or updating their stake.
 (define-public (set-use-allowlist (enabled bool))
     (begin
         (try! (authorize-admin))
