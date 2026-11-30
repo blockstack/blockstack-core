@@ -1105,6 +1105,8 @@ impl EventDispatcher {
             pending_payloads.len()
         );
 
+        let attachment_observers = self.filter_observers(&self.attachments_observers_lookup, true);
+
         for PendingPayload {
             id, request_data, ..
         } in pending_payloads
@@ -1119,22 +1121,38 @@ impl EventDispatcher {
                     request_data.url
                 )
             });
-            // find the right observer
-            let observer = self.registered_observers.iter().find(|observer| {
-                let endpoint_url = Url::parse(format!("http://{}", &observer.endpoint).as_str())
-                    .unwrap_or_else(|_| {
-                        panic!(
-                            "Event dispatcher: unable to parse {} as a URL",
-                            observer.endpoint
-                        )
-                    });
-                full_url.origin() == endpoint_url.origin()
-            });
+            // Older nodes sent attachment payloads to every observer, so the queue may hold
+            // `/attachments/new` requests for observers that never subscribed to them (and may
+            // reject them forever). The worker posts to the stored URL, so replay one only if it
+            // is exactly the attachments URL of a subscribed observer; matching by origin could
+            // pick a subscribed observer that shares a host with the unsubscribed one.
+            let is_attachment_payload = full_url
+                .path()
+                .ends_with(&format!("/{PATH_ATTACHMENT_PROCESSED}"));
+            let observer = if is_attachment_payload {
+                attachment_observers.iter().copied().find(|observer| {
+                    Url::parse(&Self::get_full_url(observer, PATH_ATTACHMENT_PROCESSED))
+                        .is_ok_and(|observer_url| observer_url == full_url)
+                })
+            } else {
+                self.registered_observers.iter().find(|observer| {
+                    let endpoint_url =
+                        Url::parse(format!("http://{}", &observer.endpoint).as_str())
+                            .unwrap_or_else(|_| {
+                                panic!(
+                                    "Event dispatcher: unable to parse {} as a URL",
+                                    observer.endpoint
+                                )
+                            });
+                    full_url.origin() == endpoint_url.origin()
+                })
+            };
 
             let Some(observer) = observer else {
-                // This observer is no longer registered, skip and delete
+                // This observer is no longer registered (or no longer subscribes to this
+                // payload), skip and delete
                 info!(
-                    "Event dispatcher: observer {} no longer registered, skipping",
+                    "Event dispatcher: no registered observer accepts {}, skipping",
                     request_data.url
                 );
                 if let Err(e) = conn.delete_payload(id) {

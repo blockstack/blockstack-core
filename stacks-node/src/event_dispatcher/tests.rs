@@ -1621,3 +1621,90 @@ fn test_attachments_only_sent_to_subscribed_observers() {
         mock.assert();
     }
 }
+
+/// Nodes before the `"attachments"` key queued `/attachments/new` for every
+/// observer. After an upgrade, replaying such a request to an observer that is
+/// not subscribed (and rejects the path) must not block startup: the request is
+/// dropped, even when a subscribed observer shares its origin. Observers
+/// subscribed via `"attachments"` or `"*"` still get their queued attachments.
+#[test]
+#[serial]
+fn pending_attachment_payloads_skip_unsubscribed_observers() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("event_observers.sqlite");
+    let mut dispatcher = EventDispatcher::new(dir.path().to_path_buf());
+    let conn =
+        EventDispatcherDbConnection::new(&db_path).expect("Failed to initialize the database");
+    let payload_bytes: Arc<[u8]> = serde_json::to_vec(&json!([])).unwrap().into();
+
+    // Each server hosts one or more observers, given as
+    // (path prefix, events keys, response status, expected hits, queued?).
+    let servers = [
+        vec![("", vec![EventKeyType::MemPoolTransactions], 404, 0, true)],
+        vec![("", vec![EventKeyType::Attachments], 200, 1, true)],
+        vec![("", vec![EventKeyType::AnyEvent], 200, 1, true)],
+        // The unsubscribed observer's queued request must not be replayed via
+        // a subscribed observer on the same origin.
+        vec![
+            ("", vec![EventKeyType::MemPoolTransactions], 404, 0, true),
+            ("/v2", vec![EventKeyType::Attachments], 200, 0, false),
+        ],
+    ];
+
+    let mut servers_and_mocks = vec![];
+    for observers in servers {
+        let mut server = mockito::Server::new();
+        let mut mocks = vec![];
+        for (prefix, events_keys, status, expected_hits, queued) in observers {
+            mocks.push(
+                server
+                    .mock("POST", format!("{prefix}/attachments/new").as_str())
+                    .with_status(status)
+                    .expect(expected_hits)
+                    .create(),
+            );
+            dispatcher.register_observer(&EventObserverConfig {
+                endpoint: format!("{}{prefix}", server.host_with_port()),
+                events_keys,
+                timeout_ms: 3_000,
+                disable_retries: false,
+                disable_contract_interface: false,
+            });
+            if queued {
+                conn.insert_payload(
+                    &EventRequestData {
+                        url: format!("{}{prefix}/attachments/new", server.url()),
+                        payload_bytes: payload_bytes.clone(),
+                        timeout: Duration::from_secs(3),
+                    },
+                    SystemTime::now(),
+                )
+                .expect("Failed to insert payload");
+            }
+        }
+        servers_and_mocks.push((server, mocks));
+    }
+
+    TEST_EVENT_OBSERVER_SKIP_RETRY.set(false);
+
+    // Replay retries a rejected request forever, so run it on a thread and
+    // fail on timeout instead of hanging the test.
+    let (tx, rx) = channel();
+    let replay_dispatcher = dispatcher.clone();
+    thread::spawn(move || {
+        replay_dispatcher.process_pending_payloads();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("process_pending_payloads blocked on an unsubscribed attachment payload");
+
+    assert!(
+        conn.get_pending_payloads().unwrap().is_empty(),
+        "Expected every queued attachment payload to be sent or dropped"
+    );
+    for (_server, mocks) in servers_and_mocks {
+        for mock in mocks {
+            mock.assert();
+        }
+    }
+}
