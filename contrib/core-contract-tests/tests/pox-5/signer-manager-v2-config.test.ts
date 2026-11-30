@@ -42,22 +42,36 @@ test('staking with payout-config calldata stores the config', () => {
   expect(rov(signerManagerV2.getPayoutConfig(alice))).toEqual(config);
 });
 
-test('staking without calldata clears an existing config', () => {
+function extend(signerCalldata: Uint8Array | null) {
+  return pox5.stakeUpdate({
+    signerManager: signerManagerV2.identifier,
+    oldSignerManager: signerManagerV2.identifier,
+    cyclesToExtend: 1n,
+    amountIncrease: 0n,
+    signerCalldata,
+  });
+}
+
+test('staking without calldata leaves an existing config unchanged', () => {
   const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
   txOk(stake(payoutConfigCalldata(config)), alice);
-  txOk(
-    pox5.stakeUpdate({
-      signerManager: signerManagerV2.identifier,
-      oldSignerManager: signerManagerV2.identifier,
-      cyclesToExtend: 1n,
-      amountIncrease: 0n,
-      signerCalldata: null,
-    }),
-    alice,
-  );
-  expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+  txOk(extend(null), alice);
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toEqual(config);
+
+  // A config set directly also survives staking without calldata.
   txOk(stake(), bob);
-  expect(rov(signerManagerV2.getPayoutConfig(bob))).toBeNull();
+  const direct = { l1Withdrawal: null, sbtcRecipient: charlie };
+  txOk(signerManagerV2.setPayoutConfig(direct), bob);
+  txOk(extend(null), bob);
+  expect(rov(signerManagerV2.getPayoutConfig(bob))).toEqual(direct);
+});
+
+test('calldata with no destinations clears the payout destination', () => {
+  const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
+  txOk(stake(payoutConfigCalldata(config)), alice);
+  const empty = { l1Withdrawal: null, sbtcRecipient: null };
+  txOk(extend(payoutConfigCalldata(empty)), alice);
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toEqual(empty);
 });
 
 test('malformed calldata and pox-addrs are rejected', () => {

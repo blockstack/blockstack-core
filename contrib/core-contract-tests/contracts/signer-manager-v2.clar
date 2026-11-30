@@ -184,11 +184,13 @@
             ERR_NOT_ALLOWLISTED
         )
         (match signer-calldata
-            calldata (let ((config (try! (parse-payout-config calldata))))
+            calldata
+            (let ((config (try! (parse-payout-config calldata))))
                 (try! (check-payout-config config))
                 (ok (map-set payout-configs staker config))
             )
-            (ok (map-delete payout-configs staker))
+            ;; Omitting calldata leaves the staker's payout config unchanged.
+            (ok true)
         )
     )
 )
