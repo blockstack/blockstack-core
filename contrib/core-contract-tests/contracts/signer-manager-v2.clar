@@ -2,15 +2,17 @@
 ;;
 ;; This contract allows stakers to set a `pox-addr` that, when present, allows
 ;; rewards to be automatically withdrawn to BTC via an sBTC withdrawal. Anyone
-;; can trigger this withdrawal, which allows for passively receiving L1 rewards.
+;; can trigger this withdrawal after the staker's pending balance reaches their
+;; `min-claim`. This lets stakers passively receive L1 rewards.
 ;;
 ;; Admins of this contract can set fees. When fees are set, they are automatically
 ;; deducted from any stakers _newly calculated_ rewards. That means that if a staker
 ;; has not had their rewards crystallized in some amount of time, then a new fee
 ;; rate is set, the next time `claim-rewards` is called will have fees taken
 ;; from rewards _even before_ the fee was set. The rate is then fixed for that cycle.
-;; Admins can set a `max-fee-bips` which determines the maximum fee that can be
-;; set for earned rewards, and this value can only ever be lowered.
+;; Admins can set `max-fees-bips`, the highest fee rate that `update-fees`
+;; accepts. Admins can only lower this value. It starts at `MAX_BIPS`. Lowering
+;; it does not change the rate of a cycle that `claim-rewards` already pulled.
 
 (impl-trait 'ST000000000000000000002AMW42H.pox-5.signer-manager-trait)
 (use-trait signer-manager-trait 'ST000000000000000000002AMW42H.pox-5.signer-manager-trait)
@@ -69,7 +71,7 @@
 
 (define-constant MAX_BIPS u10000)
 
-;; default to allowing deployer to register as a pool
+;; The deployer is the first admin.
 (define-map admins
     principal
     bool
@@ -82,7 +84,8 @@
 ;; Fees taken, in basis points, from rewards
 (define-data-var fees-bips uint u0)
 
-;; Cap on `fees-bips`. It can only be lowered, so stakers can rely on it.
+;; Cap on `fees-bips`. Admins can only lower it. It does not change a rate that
+;; `claim-rewards` already fixed in `fee-bips-for-cycle`.
 (define-data-var max-fees-bips uint MAX_BIPS)
 
 ;; Amount of earned fees that are held by the contract.
@@ -124,10 +127,12 @@
 ;; `withdrawal-requests`. Incremented when a withdrawal is initiated in
 ;; `payout` and decremented when the request is settled
 ;; (`reclaim-failed-withdrawal` for rejected, `settle-accepted-withdrawal` for
-;; accepted). This is staker-owed sBTC that has either left the contract balance
-;; into the sBTC withdrawal system (pending) or been returned to the balance but
-;; not yet paid out (rejected). `sweep-fee-refunds` subtracts it so an admin can
-;; never sweep funds owed to a staker -- see the note on that function.
+;; accepted). It includes the sBTC of three types of request:
+;; - pending: sBTC locks it, but sBTC's `get-balance` still counts it.
+;; - rejected: sBTC returned it to this contract, but it is not paid out yet.
+;; - accepted: sBTC paid it out, but no one has settled the request yet.
+;; `sweep-fee-refunds` subtracts it so an admin can never sweep funds owed to a
+;; staker. See the note on that function.
 (define-data-var withdrawal-liability uint u0)
 
 ;; sBTC pulled into this contract by `claim-rewards` that has not yet been
@@ -160,10 +165,12 @@
 )
 (define-data-var token-uri (optional (string-utf8 256)) none)
 
-;; Callback function from a `stake` transaction.
+;; Callback from pox-5's `stake`, `stake-update`, `register-for-bond` and
+;; `update-bond-registration`.
 ;;
 ;; If `signer-calldata` is provided, then it must be a payout config. If provided,
-;; the config is saved for the user. Without calldata, the stored config is deleted.
+;; the config is saved for the staker. Without calldata, the stored config does
+;; not change.
 (define-public (validate-stake!
         (staker principal)
         ;; #[allow(unused_binding)]
@@ -360,16 +367,24 @@
 )
 
 ;; Trigger a claim of rewards for a given staker.
-;; Anyone can call this function, and it will pay rewards using the
-;; staker's payout config.
+;; Anyone can call this function. It settles the staker's rewards for the
+;; cycle, then pays out the staker's whole pending balance with their payout
+;; config.
 ;;
 ;; If the staker has an L1 payout config, then rewards are withdrawn through
-;; sBTC to their Bitcoin address. Otherwise, the staker receives sBTC.
+;; sBTC to their Bitcoin address. Otherwise, the staker receives sBTC, or their
+;; `sbtc-recipient` receives it if set.
 ;;
-;; Returns `{ earned, withdrawal-request }` where `earned` is the net
-;; amount paid from the staker's accumulated pending balance after
-;; signer-manager fees and `withdrawal-request` is `(some id)` when an L1 sBTC
-;; withdrawal was initiated, or `none` for a direct sBTC payout.
+;; With an L1 payout config, the call fails and nothing is settled when:
+;; - the pending balance is `l1-fee + DUST_LIMIT` or less, or
+;; - the caller is not the staker and the pending balance is less than
+;;   `min-claim`.
+;;
+;; Returns `{ earned, withdrawal-request }`. `earned` is the whole pending
+;; balance paid out. It can include earlier settlements and reclaimed
+;; withdrawals. For an L1 payout, the Bitcoin withdrawal is `earned - l1-fee`.
+;; `withdrawal-request` is `(some id)` when an L1 sBTC withdrawal was
+;; initiated, or `none` for a direct sBTC payout.
 (define-public (claim-staker-rewards
         (staker principal)
         (reward-cycle uint)
@@ -681,11 +696,11 @@
 ;; refund stays untouchable, whether or not anyone has called
 ;; `reclaim-failed-withdrawal` yet.
 ;;
-;; The flip side: while a withdrawal is pending, or accepted but not yet retired
-;; via `settle-accepted-withdrawal`, its full `amount + max-fee` suppresses the
-;; sweepable amount. To recover the accept-case fee dust an admin must first
-;; `settle-accepted-withdrawal` the accepted requests (and wait for any pending
-;; ones to finalize).
+;; A pending withdrawal's `amount + max-fee` is locked, but sBTC's `get-balance`
+;; still counts it. Thus it cancels its own liability and does not change the
+;; sweepable amount. An accepted request decreases the sweepable amount until
+;; someone calls `settle-accepted-withdrawal`, which anyone can call. To recover
+;; the fee dust of accepted requests, settle them first.
 (define-public (sweep-fee-refunds (recipient principal))
     (let (
             (balance (unwrap-panic (contract-call? 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
