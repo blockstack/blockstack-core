@@ -233,6 +233,33 @@ test('bond rewards are reserved under the bond index and paid net of fees', () =
   expectSolvent();
 });
 
+// Moving a bond registration settles the old signer's share in pox-5 without
+// pulling it, so the staker is credited before the manager's reserve is.
+test('settling before the manager pulls credited rewards is short on reserve', () => {
+  const otherSigner = deployTestSigner('reserve-short-signer').identifier;
+  setupBond([alice]);
+  registerForBond(alice, signerManagerV2.identifier);
+  sbtcTransfer(1200n, deployer, pox5.identifier);
+  mineUntil(rov(pox5.rewardCycleToBurnHeight(1n)) + HALF_CYCLE_LENGTH);
+  txOk(pox5.calculateRewards([BOND_INDEX]), deployer);
+  txOk(
+    pox5.updateBondRegistration({
+      signerManager: otherSigner,
+      oldSignerManager: signerManagerV2.identifier,
+      signerCalldata: null,
+    }),
+    alice,
+  );
+
+  expect(
+    txErr(signerManagerV2.settleStakerRewards(alice, 1n, BOND_INDEX), bob)
+      .value,
+  ).toBe(signerManagerV2Errors.ERR_INSUFFICIENT_RESERVE);
+  txOk(signerManagerV2.claimRewards([BOND_INDEX], 1n), deployer);
+  txOk(signerManagerV2.settleStakerRewards(alice, 1n, BOND_INDEX), bob);
+  expectSolvent();
+});
+
 test('bond registration and bond updates store payout-config calldata', () => {
   const otherSigner = deployTestSigner('bond-update-v2-signer').identifier;
   const aliceConfig = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
@@ -531,6 +558,25 @@ test('only admins can update fees, and fees must be below 100%', () => {
     signerManagerV2Errors.ERR_INVALID_FEES_BIPS,
   );
   txOk(signerManagerV2.updateFees(9999n), deployer);
+});
+
+test('an admin calling through another contract is an unauthorized caller', () => {
+  simnet.deployContract(
+    'admin-forwarder',
+    `(define-public (forward (fees uint))
+  (contract-call? '${signerManagerV2.identifier} update-fees fees))`,
+    { clarityVersion: 4 },
+    deployer,
+  );
+  const { result } = simnet.callPublicFn(
+    `${deployer}.admin-forwarder`,
+    'forward',
+    [Cl.uint(100n)],
+    deployer,
+  );
+  expect(result).toBeErr(
+    Cl.uint(signerManagerV2Errors.ERR_UNAUTHORIZED_CALLER),
+  );
 });
 
 test('the max fee caps the fee rate and can only be lowered', () => {

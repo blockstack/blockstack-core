@@ -12051,6 +12051,16 @@ export const contracts = {
         },
         access: 'constant',
       } as TypedAbiVariable<Response<null, bigint>>,
+      ERR_INSUFFICIENT_RESERVE: {
+        name: 'ERR_INSUFFICIENT_RESERVE',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
       ERR_INVALID_CALLDATA: {
         name: 'ERR_INVALID_CALLDATA',
         type: {
@@ -12269,6 +12279,10 @@ export const contracts = {
       ERR_INSUFFICIENT_PENDING: {
         isOk: false,
         value: 1_012n,
+      },
+      ERR_INSUFFICIENT_RESERVE: {
+        isOk: false,
+        value: 1_020n,
       },
       ERR_INVALID_CALLDATA: {
         isOk: false,

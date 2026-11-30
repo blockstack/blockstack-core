@@ -17,17 +17,18 @@
 
 ;; A staker tried to claim rewards, but they had none available
 (define-constant ERR_NO_CLAIMABLE_REWARDS (err u1001))
-;; Attempted to call an admin function
+;; A non-admin attempted to call an admin function
 (define-constant ERR_UNAUTHORIZED_ADMIN (err u1002))
 ;; the calldata provided when staking was invalid
 (define-constant ERR_INVALID_CALLDATA (err u1003))
-;; The pox-addr provided as calldata isn't valid
+;; The pox-addr of a payout config isn't valid
 (define-constant ERR_INVALID_POX_ADDR (err u1004))
 ;; The fees provided when updating fees is invalid
 (define-constant ERR_INVALID_FEES_BIPS (err u1005))
 ;; A pox-5 callback (validate-stake!) was invoked by a
 ;; principal other than the pox-5 contract.
-;; A staker-only function called through another contract also uses this error.
+;; A staker-only or admin function called through another contract also uses
+;; this error.
 (define-constant ERR_UNAUTHORIZED_CALLER (err u1006))
 ;; Attempted to withdraw more fees than have accrued.
 (define-constant ERR_INSUFFICIENT_FEES (err u1007))
@@ -58,6 +59,9 @@
 (define-constant ERR_LAST_ADMIN (err u1018))
 ;; A payout config set both `l1-withdrawal` and `sbtc-recipient`.
 (define-constant ERR_INVALID_PAYOUT_CONFIG (err u1019))
+;; The staker has rewards in pox-5, but the cycle's reserve does not cover
+;; them. More may need to be pulled with `claim-rewards`.
+(define-constant ERR_INSUFFICIENT_RESERVE (err u1020))
 
 (define-constant DUST_LIMIT u546)
 
@@ -281,7 +285,7 @@
                         ))
                 )
             )
-            ERR_NO_CLAIMABLE_REWARDS
+            ERR_INSUFFICIENT_RESERVE
         )
         (map-set unclaimed-staker-rewards-for-cycle key (- reserve amount))
         (var-set unclaimed-staker-rewards
@@ -720,9 +724,10 @@
 )
 
 (define-private (authorize-admin)
-    (ok (asserts! (and (is-eq contract-caller tx-sender) (is-admin tx-sender))
-        ERR_UNAUTHORIZED_ADMIN
-    ))
+    (begin
+        (asserts! (is-eq contract-caller tx-sender) ERR_UNAUTHORIZED_CALLER)
+        (ok (asserts! (is-admin tx-sender) ERR_UNAUTHORIZED_ADMIN))
+    )
 )
 
 ;; Ensure that the immediate caller is the pox-5 contract. The trait callbacks
