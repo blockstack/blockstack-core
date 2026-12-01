@@ -109,6 +109,10 @@ pub static TEST_BLOCK_PUSH_SKIP: LazyLock<TestFlag<bool>> = LazyLock::new(TestFl
 pub static TEST_MINER_BROADCASTING_BLOCK: LazyLock<TestFlag<NakamotoBlock>> =
     LazyLock::new(TestFlag::default);
 #[cfg(test)]
+/// Test flag to make the miner abandon the block it is currently waiting on and mine a
+/// replacement at the same height in the same tenure, producing a sibling.
+pub static TEST_MINER_FORCE_REMINE: LazyLock<TestFlag<bool>> = LazyLock::new(TestFlag::default);
+#[cfg(test)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 /// Kinds of transient errors that tests can inject into `mine_block()` via
 /// `TEST_MINE_TRANSIENT_ERRORS` to exercise the miner thread's retry paths.
@@ -547,6 +551,19 @@ impl BlockMinerThread {
     #[cfg(not(test))]
     fn fault_injection_miner_stall() {}
 
+    /// Hold the miner while mining is paused through `POST /bench/v1/miner`; while held, the
+    /// endpoint reports mining as `paused`. Returns early if the miner is aborted (e.g. a new
+    /// burn block) or the node shuts down, so the caller's abort check still applies.
+    #[cfg(feature = "bench-hooks")]
+    fn bench_hooks_miner_stall(&self) {
+        stacks::bench_hooks::miner::hold_while_paused(Duration::from_millis(20), || {
+            self.is_aborted() || !self.globals.keep_running()
+        });
+    }
+
+    #[cfg(not(feature = "bench-hooks"))]
+    fn bench_hooks_miner_stall(&self) {}
+
     pub fn run_miner(
         mut self,
         prior_miner: Option<MinerStopHandle>,
@@ -663,6 +680,7 @@ impl BlockMinerThread {
         reward_set: &RewardSet,
     ) -> Result<(), NakamotoNodeError> {
         Self::fault_injection_miner_stall();
+        self.bench_hooks_miner_stall();
         // Check the abort flag first: every retryable error path loops back
         // through this function, so this check guarantees that a retry loop
         // can always be stopped by the relayer, even if the failing step
@@ -917,6 +935,9 @@ impl BlockMinerThread {
             self.globals
                 .set_last_proposed_tenure_start(new_block.header.consensus_hash.clone());
         }
+        // Tell the relayer that a child of this parent is in flight
+        self.globals
+            .set_last_proposed_block_parent(Some(new_block.header.parent_block_id.clone()));
 
         let signer_signature = match self.propose_block(
             coordinator,
@@ -997,6 +1018,8 @@ impl BlockMinerThread {
                     // mempool when mine_block opens the mempool connection.
                     self.permanently_excluded_txids
                         .extend(permanently_excluded_txids.iter().cloned());
+                    // The signers rejected it, so it is no longer in flight
+                    self.globals.set_last_proposed_block_parent(None);
                     self.pause_and_retry(&new_block, last_block_rejected, &e);
                     return Ok(false);
                 }

@@ -21,7 +21,7 @@ use clarity::consts::CHAIN_ID_TESTNET;
 use clarity::vm::analysis::AnalysisDatabase;
 pub use clarity::vm::clarity::{ClarityConnection, ClarityError};
 use clarity::vm::clarity::{TransactionConfig, TransactionConnection, TransactionOutput};
-use clarity::vm::contexts::{AssetMap, OwnedEnvironment};
+use clarity::vm::contexts::{AssetMap, CalleeFilter, OwnedEnvironment};
 use clarity::vm::costs::{CostTracker, ExecutionCost, LimitedCostTracker};
 use clarity::vm::database::{
     BurnStateDB, ClarityBackingStore, ClarityDatabase, ClarityExecutionCache, HeadersDB,
@@ -2471,9 +2471,8 @@ impl ClarityTransactionConnection<'_, '_> {
         Ok(())
     }
 
-    /// Evaluate a method of a clarity contract in a read-only environment.
-    /// This does not check if the method itself attempted to write,
-    ///  but will always rollback any changes.
+    /// Evaluate a `define-read-only` method of a clarity contract. Calling any other kind of
+    /// function fails.
     ///
     /// The method is invoked as if the contract itself is the tx-sender.
     ///
@@ -2490,12 +2489,19 @@ impl ClarityTransactionConnection<'_, '_> {
         let (result, _, _, _) = self.with_abort_callback(
             |vm_env| {
                 vm_env
-                    .execute_transaction(
+                    .execute_in_env(
                         PrincipalData::Contract(contract.clone()),
                         None,
-                        contract.clone(),
-                        method,
-                        args,
+                        None,
+                        |exec_state, invoke_ctx| {
+                            exec_state.execute_contract(
+                                invoke_ctx,
+                                contract,
+                                method,
+                                args,
+                                CalleeFilter::ReadOnly,
+                            )
+                        },
                     )
                     .map_err(ClarityError::from)
             },

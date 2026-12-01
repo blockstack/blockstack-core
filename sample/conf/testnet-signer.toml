@@ -15,7 +15,7 @@
 rpc_bind = "0.0.0.0:20443"
 p2p_bind = "0.0.0.0:20444"
 bootstrap_node = "0348af7ce1b224476e8f042727af3f84dcf49a69bb3c9dd2a1afaa783acfffb729@seed.testnet.hiro.so:20444"
-prometheus_bind = "0.0.0.0:9153"
+prometheus_bind = "127.0.0.1:9153"
 stacker = true
 
 pox_5_sbtc_contract = "SN3VMHXEN64ZZF71JQ5VESXDWTR301XTTXGF4J8F1.sbtc-token"
@@ -159,3 +159,7 @@ start_height = 1806
 [[burnchain.epochs]]
 epoch_name = "4.0"
 start_height = 2702
+
+[[burnchain.epochs]]
+epoch_name = "4.1"
+start_height = 45300

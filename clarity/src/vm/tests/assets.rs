@@ -20,7 +20,7 @@ use clarity_types::ContractName;
 #[cfg(test)]
 use stacks_common::types::StacksEpochId;
 
-use crate::vm::contexts::{AssetMap, OwnedEnvironment};
+use crate::vm::contexts::{AssetMap, CalleeFilter, OwnedEnvironment};
 use crate::vm::errors::VmExecutionError;
 use crate::vm::events::StacksTransactionEvent;
 use crate::vm::tests::{test_clarity_versions, test_epochs};
@@ -141,6 +141,27 @@ fn execute_transaction(
     args: Vec<Value>,
 ) -> Result<(Value, AssetMap, Vec<StacksTransactionEvent>), VmExecutionError> {
     env.execute_transaction(issuer, None, contract_identifier.clone(), tx, args)
+}
+
+/// Like [`execute_transaction`], but `function` must be a `define-read-only` function.
+/// `execute_transaction` rejects such functions from Epoch 4.1 on, while this works in every
+/// epoch.
+fn call_read_only(
+    env: &mut OwnedEnvironment,
+    issuer: PrincipalData,
+    contract_identifier: &QualifiedContractIdentifier,
+    function: &str,
+    args: Vec<Value>,
+) -> Result<(Value, AssetMap, Vec<StacksTransactionEvent>), VmExecutionError> {
+    env.execute_in_env(issuer, None, None, |exec_state, invoke_ctx| {
+        exec_state.execute_contract(
+            invoke_ctx,
+            contract_identifier,
+            function,
+            args,
+            CalleeFilter::ReadOnly,
+        )
+    })
 }
 
 #[apply(test_epochs)]
@@ -310,7 +331,7 @@ fn test_native_stx_ops(epoch: StacksEpochId, mut env_factory: TopLevelMemoryEnvi
 
     // test 6: check balance
 
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p2_principal.clone(),
         &token_contract_id,
@@ -328,7 +349,7 @@ fn test_native_stx_ops(epoch: StacksEpochId, mut env_factory: TopLevelMemoryEnvi
             .unwrap();
     let nonexistent_principal = Value::Principal(PrincipalData::Standard(sp_data));
 
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p2_principal.clone(),
         &token_contract_id,
@@ -415,7 +436,7 @@ fn test_native_stx_ops(epoch: StacksEpochId, mut env_factory: TopLevelMemoryEnvi
     .unwrap();
     let contract_principal = Value::Principal(cp_data);
 
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p2_principal.clone(),
         &token_contract_id,
@@ -622,7 +643,7 @@ fn test_simple_token_system(
         VmExecutionError::RuntimeCheck(RuntimeCheckErrorKind::TypeValueError(_, _))
     ));
 
-    let (result, asset_map, _events) = execute_transaction(
+    let (result, asset_map, _events) = call_read_only(
         &mut owned_env,
         p1_principal.clone(),
         &token_contract_id,
@@ -634,7 +655,7 @@ fn test_simple_token_system(
     assert_eq!(result, Value::UInt(1000));
     assert!(asset_map.to_table().is_empty());
 
-    let (result, asset_map, _events) = execute_transaction(
+    let (result, asset_map, _events) = call_read_only(
         &mut owned_env,
         p1_principal.clone(),
         &token_contract_id,
@@ -695,7 +716,7 @@ fn test_simple_token_system(
         AssetMapEntry::Token(1)
     );
 
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p1_principal.clone(),
         &token_contract_id,
@@ -707,7 +728,7 @@ fn test_simple_token_system(
     assert_eq!(result, Value::UInt(1003));
 
     // Get the total supply - Total minted so far = 10204
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p1_principal.clone(),
         &token_contract_id,
@@ -735,7 +756,7 @@ fn test_simple_token_system(
     );
 
     // Get p2's balance we should get 9200 - 100 = 9100
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p1_principal.clone(),
         &token_contract_id,
@@ -747,7 +768,7 @@ fn test_simple_token_system(
     assert_eq!(result, Value::UInt(9100));
 
     // Get the new total supply
-    let (result, _asset_map, _events) = execute_transaction(
+    let (result, _asset_map, _events) = call_read_only(
         &mut owned_env,
         p1_principal.clone(),
         &token_contract_id,

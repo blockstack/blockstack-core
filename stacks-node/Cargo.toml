@@ -5,18 +5,17 @@ authors = ["Jude Nelson <jude@stacks.org>", "Aaron Blankstein <aaron@blockstack.
 edition = "2021"
 
 [dependencies]
-lazy_static = "1.4.0"
 pico-args = "0.5.0"
-serde = "1"
-serde_derive = "1"
-serde_json = { version = "1.0", features = ["arbitrary_precision", "raw_value"] }
+serde = { workspace = true }
+serde_derive = { workspace = true }
+serde_json = { workspace = true, features = ["raw_value"] }
 stacks = { package = "stackslib", path = "../stackslib" }
 stacks-marf = { path = "../stacks-marf" }
 stx-genesis = { path = "../stx-genesis"}
-base64 = "0.12.0"
-backtrace = "0.3.50"
+base64 = { workspace = true }
+backtrace = "0.3.77"
 libc = "0.2.151"
-slog = { version = "2.5.2", features = [ "max_level_trace" ] }
+slog = { workspace = true }
 clarity = { path = "../clarity" }
 stacks-common = { path = "../stacks-common" }
 chrono = "0.4.19"
@@ -24,25 +23,17 @@ regex = "1"
 libsigner = { path = "../libsigner" }
 url = "2.1.0"
 rand = { workspace = true }
-hashbrown = { workspace = true }
 rusqlite = { workspace = true }
-async-h1 = { version = "2.3.2", optional = true }
-async-std = { version = "1.6", optional = true, features = ["attributes"] }
-http-types = { version = "2.12", default-features = false, optional = true }
+tiny_http = { version = "0.12.0", optional = true }
 thiserror = { workspace = true }
 
-# This dependency is used for the multiversion integration tests which live behind the build-v3-1-0-0-4 feature flag
-signer_v3_3_0_0_5_0 = { package = "stacks-signer", git = "https://github.com/stacks-network/stacks-core.git", rev="ecaaf5c4d397a691e5155eef01b59ddfeaba4ddd", optional = true, features = ["testing", "default"]}
-libsigner_v3_3_0_0_5 = { package = "libsigner", git = "https://github.com/stacks-network/stacks-core.git", rev="ecaaf5c4d397a691e5155eef01b59ddfeaba4ddd", optional = true}
-stacks_v3_3_0_0_5 = { package = "stackslib", git = "https://github.com/stacks-network/stacks-core.git", rev="ecaaf5c4d397a691e5155eef01b59ddfeaba4ddd", optional = true, features = ["testing", "default"]}
-stacks_common_v3_3_0_0_5 = { package = "stacks-common", git = "https://github.com/stacks-network/stacks-core.git", rev="ecaaf5c4d397a691e5155eef01b59ddfeaba4ddd", optional = true, features = ["testing", "default"]}
 [target.'cfg(not(any(target_os = "macos", target_os="windows", target_arch = "arm")))'.dependencies]
 tikv-jemallocator = {workspace = true}
 
 [dev-dependencies]
-warp = "0.3.5"
+warp = { version = "0.4.3", default-features = false, features = ["server"] }
 tokio = "1.15"
-reqwest = { version = "0.11", default-features = false, features = ["blocking", "json", "rustls", "rustls-tls"] }
+reqwest = {workspace = true}
 clarity = { path = "../clarity", features = ["default", "testing"]}
 stacks-common = { path = "../stacks-common", features = ["default", "testing"] }
 stacks-codec = { path = "../stacks-codec", features = ["testing"] }
@@ -51,25 +42,25 @@ stacks-signer = { path = "../stacks-signer", features = ["testing"] }
 stacks-inspect = { path = "../contrib/stacks-inspect", default-features = false }
 tracing = "0.1.37"
 tracing-subscriber = { version = "0.3.17", features = ["env-filter"] }
-mutants = "0.0.3"
+mutants = { workspace = true }
 tiny_http = "0.12.0"
-http-types =  { version = "2.12", default-features = false }
-tempfile = "3.3"
+tempfile = { workspace = true, features = ["default"] }
 mockito = "1.5"
-serial_test = "3.2.0"
+serial_test = "4.0.1"
 pinny = { workspace = true }
 madhouse = { workspace = true }
-proptest = "1.6.*"
-stdext = "0.3.1"
-testcontainers =  { version = "0.27.0", features = ["blocking"] }
+proptest = { workspace = true, features = ["default"] }
+stdext = { workspace = true }
+testcontainers =  { version = "0.28.0", features = ["blocking"] }
 
 [features]
-monitoring_prom = ["stacks/monitoring_prom", "async-h1", "async-std", "http-types"]
+monitoring_prom = ["stacks/monitoring_prom", "tiny_http"]
 slog_json = ["stacks/slog_json", "stacks-common/slog_json", "clarity/slog_json"]
 prod-genesis-chainstate = []
 default = []
 testing = ["stacks-common/testing", "stacks/testing", "stacks-marf/testing", "clarity/testing"]
-build-signer-v3-3-0-0-5-0 = ["signer_v3_3_0_0_5_0", "libsigner_v3_3_0_0_5", "stacks_v3_3_0_0_5", "stacks_common_v3_3_0_0_5"]
+# Runtime benchmark controls (e.g. `/bench` RPCs)
+bench-hooks = ["stacks/bench-hooks"]
 
 [package.metadata.pinny]
 allowed = ["ci_skip"]

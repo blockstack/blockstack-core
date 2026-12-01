@@ -1,0 +1,240 @@
+---
+source: stackslib/src/chainstate/tests/runtime_analysis_tests.rs
+expression: result.get_expected_results()
+---
+[
+  Success(ExpectedBlockOutput(
+    marf_hash: "8eea98f49da49cf5690a4d71d6b0e11baaf81221f62023b417050ab6c5c0b7ac",
+    evaluated_epoch: Epoch40,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "SmartContract(name: check-error-kind-Epoch4_0-Clarity4, code_body: [..], clarity_version: Some(Clarity4))",
+        vm_error: "None [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: true,
+          data: Bool(true),
+        )),
+        cost: ExecutionCost(
+          write_length: 233,
+          write_count: 2,
+          read_length: 1,
+          read_count: 1,
+          runtime: 16151,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 233,
+      write_count: 2,
+      read_length: 1,
+      read_count: 1,
+      runtime: 16151,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "f0931f4f1fdbbcee5631ffed68d69d6760137e5ea71d088aff2cde25243a19fe",
+    evaluated_epoch: Epoch40,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "SmartContract(name: check-error-kind-Epoch4_0-Clarity5, code_body: [..], clarity_version: Some(Clarity5))",
+        vm_error: "None [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: true,
+          data: Bool(true),
+        )),
+        cost: ExecutionCost(
+          write_length: 233,
+          write_count: 2,
+          read_length: 1,
+          read_count: 1,
+          runtime: 16151,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 233,
+      write_count: 2,
+      read_length: 1,
+      read_count: 1,
+      runtime: 16151,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "f762b76f64f9c3e82365e0104acc2cafc10b85b5087602b2c469a2e924d3e7b7",
+    evaluated_epoch: Epoch40,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "SmartContract(name: check-error-kind-Epoch4_0-Clarity6, code_body: [..], clarity_version: Some(Clarity6))",
+        vm_error: "None [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: true,
+          data: Bool(true),
+        )),
+        cost: ExecutionCost(
+          write_length: 233,
+          write_count: 2,
+          read_length: 1,
+          read_count: 1,
+          runtime: 16151,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 233,
+      write_count: 2,
+      read_length: 1,
+      read_count: 1,
+      runtime: 16151,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "3daa76ac28646f0ef8baf6fdb468d7faf55d04d33ddade797591d023e5f1862c",
+    evaluated_epoch: Epoch41,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "SmartContract(name: check-error-kind-Epoch4_1-Clarity7, code_body: [..], clarity_version: None)",
+        vm_error: "Some(:0:0: expecting 0 arguments, got 1) [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: false,
+          data: Optional(OptionalData(
+            data: None,
+          )),
+        )),
+        cost: ExecutionCost(
+          write_length: 24,
+          write_count: 1,
+          read_length: 1,
+          read_count: 1,
+          runtime: 6138,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 24,
+      write_count: 1,
+      read_length: 1,
+      read_count: 1,
+      runtime: 6138,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "36481315a7d1f596585ea8a263f9b4230906d0d04b8f7108c9ede4b2c3e1930c",
+    evaluated_epoch: Epoch41,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "ContractCall(address: ST1AW6EKPGT61SQ9FNVDS17RKNWT8ZP582VF9HSCP, contract_name: check-error-kind-Epoch4_0-Clarity4, function_name: trigger-error, function_args: [[]])",
+        vm_error: "Some(WithAllAllowanceNotAllowed) [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: false,
+          data: Optional(OptionalData(
+            data: None,
+          )),
+        )),
+        cost: ExecutionCost(
+          write_length: 0,
+          write_count: 0,
+          read_length: 209,
+          read_count: 3,
+          runtime: 1216,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 0,
+      write_count: 0,
+      read_length: 209,
+      read_count: 3,
+      runtime: 1216,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "ef9cc6afc17e072f65d8bf352695d2e8cc225d29845a320d38e70a255cbf10ca",
+    evaluated_epoch: Epoch41,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "ContractCall(address: ST1AW6EKPGT61SQ9FNVDS17RKNWT8ZP582VF9HSCP, contract_name: check-error-kind-Epoch4_0-Clarity5, function_name: trigger-error, function_args: [[]])",
+        vm_error: "Some(WithAllAllowanceNotAllowed) [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: false,
+          data: Optional(OptionalData(
+            data: None,
+          )),
+        )),
+        cost: ExecutionCost(
+          write_length: 0,
+          write_count: 0,
+          read_length: 209,
+          read_count: 3,
+          runtime: 1216,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 0,
+      write_count: 0,
+      read_length: 209,
+      read_count: 3,
+      runtime: 1216,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "ddd85a0e5eb02d16cd0eb30a213c3b47ad3e57fa8681352b1ba530aea9dff387",
+    evaluated_epoch: Epoch41,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "ContractCall(address: ST1AW6EKPGT61SQ9FNVDS17RKNWT8ZP582VF9HSCP, contract_name: check-error-kind-Epoch4_0-Clarity6, function_name: trigger-error, function_args: [[]])",
+        vm_error: "Some(WithAllAllowanceNotAllowed) [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: false,
+          data: Optional(OptionalData(
+            data: None,
+          )),
+        )),
+        cost: ExecutionCost(
+          write_length: 0,
+          write_count: 0,
+          read_length: 209,
+          read_count: 3,
+          runtime: 1216,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 0,
+      write_count: 0,
+      read_length: 209,
+      read_count: 3,
+      runtime: 1216,
+    ),
+  )),
+  Success(ExpectedBlockOutput(
+    marf_hash: "99a74de4718fa823fcac0fe422b923ee92877d50411d3418854020aaa7eadc37",
+    evaluated_epoch: Epoch41,
+    transactions: [
+      ExpectedTransactionOutput(
+        tx: "ContractCall(address: ST1AW6EKPGT61SQ9FNVDS17RKNWT8ZP582VF9HSCP, contract_name: check-error-kind-Epoch4_1-Clarity7, function_name: trigger-error, function_args: [[]])",
+        vm_error: "Some(NoSuchContract(\"ST1AW6EKPGT61SQ9FNVDS17RKNWT8ZP582VF9HSCP.check-error-kind-Epoch4_1-Clarity7\")) [NON-CONSENSUS BREAKING]",
+        return_type: Response(ResponseData(
+          committed: false,
+          data: Optional(OptionalData(
+            data: None,
+          )),
+        )),
+        cost: ExecutionCost(
+          write_length: 0,
+          write_count: 0,
+          read_length: 0,
+          read_count: 0,
+          runtime: 0,
+        ),
+      ),
+    ],
+    total_block_cost: ExecutionCost(
+      write_length: 0,
+      write_count: 0,
+      read_length: 0,
+      read_count: 0,
+      runtime: 0,
+    ),
+  )),
+]
