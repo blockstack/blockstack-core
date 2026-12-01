@@ -1102,8 +1102,6 @@ impl EventDispatcher {
             pending_payloads.len()
         );
 
-        let attachment_observers = self.filter_observers(&self.attachments_observers_lookup, true);
-
         for PendingPayload {
             id, request_data, ..
         } in pending_payloads
@@ -1118,32 +1116,7 @@ impl EventDispatcher {
                     request_data.url
                 )
             });
-            // Older nodes sent attachment payloads to every observer, so the queue may hold
-            // `/attachments/new` requests for observers that never subscribed to them (and may
-            // reject them forever). The worker posts to the stored URL, so replay one only if it
-            // is exactly the attachments URL of a subscribed observer; matching by origin could
-            // pick a subscribed observer that shares a host with the unsubscribed one.
-            let is_attachment_payload = full_url
-                .path()
-                .ends_with(&format!("/{PATH_ATTACHMENT_PROCESSED}"));
-            let observer = if is_attachment_payload {
-                attachment_observers.iter().copied().find(|observer| {
-                    Url::parse(&Self::get_full_url(observer, PATH_ATTACHMENT_PROCESSED))
-                        .is_ok_and(|observer_url| observer_url == full_url)
-                })
-            } else {
-                self.registered_observers.iter().find(|observer| {
-                    let endpoint_url =
-                        Url::parse(format!("http://{}", &observer.endpoint).as_str())
-                            .unwrap_or_else(|_| {
-                                panic!(
-                                    "Event dispatcher: unable to parse {} as a URL",
-                                    observer.endpoint
-                                )
-                            });
-                    full_url.origin() == endpoint_url.origin()
-                })
-            };
+            let observer = self.find_observer_for_pending(&full_url);
 
             let Some(observer) = observer else {
                 // This observer is no longer registered (or no longer subscribes to this
@@ -1168,6 +1141,38 @@ impl EventDispatcher {
                 .expect("failed to dispatch pending event payload to worker thread")
                 .wait_until_complete();
         }
+    }
+
+    /// Find the registered observer that should receive a queued payload for `full_url`, or
+    /// `None` if no observer accepts it (the caller then drops the payload).
+    fn find_observer_for_pending(&self, full_url: &Url) -> Option<&EventObserver> {
+        // Older nodes sent attachment payloads to every observer, so the queue may hold
+        // `/attachments/new` requests for observers that never subscribed to them (and may
+        // reject them forever). The worker posts to the stored URL, so replay one only if it
+        // is exactly the attachments URL of a subscribed observer; matching by origin could
+        // pick a subscribed observer that shares a host with the unsubscribed one.
+        let is_attachment_payload = full_url
+            .path()
+            .ends_with(&format!("/{PATH_ATTACHMENT_PROCESSED}"));
+        if is_attachment_payload {
+            return self
+                .filter_observers(&self.attachments_observers_lookup, true)
+                .into_iter()
+                .find(|observer| {
+                    Url::parse(&Self::get_full_url(observer, PATH_ATTACHMENT_PROCESSED))
+                        .is_ok_and(|observer_url| &observer_url == full_url)
+                });
+        }
+        self.registered_observers.iter().find(|observer| {
+            let endpoint_url = Url::parse(format!("http://{}", &observer.endpoint).as_str())
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "Event dispatcher: unable to parse {} as a URL",
+                        observer.endpoint
+                    )
+                });
+            full_url.origin() == endpoint_url.origin()
+        })
     }
 
     /// A successful result from this method only indicates that that payload was successfully
