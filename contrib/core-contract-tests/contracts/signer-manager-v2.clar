@@ -221,22 +221,25 @@
         (bond-periods (list 6 uint))
         (reward-cycle uint)
     )
-    (let ((result (try! (contract-call? 'ST000000000000000000002AMW42H.pox-5 claim-rewards
-            bond-periods reward-cycle
-        ))))
+    (let (
+            (result (try! (contract-call? 'ST000000000000000000002AMW42H.pox-5 claim-rewards
+                bond-periods reward-cycle
+            )))
+            (total-rewards (get total-rewards result))
+        )
         ;; The sBTC just pulled in is owed to this signer's stakers until each
         ;; settles via `settle-staker-rewards`; reserve it so it is not sweepable.
         (reserve-rewards reward-cycle none (get earned (get stx-rewards result)))
         (fold reserve-bond-rewards (get bond-rewards result) reward-cycle)
         (var-set unclaimed-staker-rewards
-            (+ (var-get unclaimed-staker-rewards) (get total-rewards result))
+            (+ (var-get unclaimed-staker-rewards) total-rewards)
         )
         (map-insert fee-bips-for-cycle reward-cycle (var-get fees-bips))
         (print {
             topic: "claim-rewards",
             reward-cycle: reward-cycle,
             fee-bips: (get-fee-bips-for-cycle reward-cycle),
-            total-rewards: (get total-rewards result),
+            total-rewards: total-rewards,
         })
         (ok result)
     )
