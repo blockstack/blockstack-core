@@ -28,7 +28,7 @@ exclude = ["contrib/tools/config-docs-generator"]
 [workspace.package]
 # Update this value when a new release is created. The node and signer are
 # released together and share this version.
-version = "4.0.7"
+version = "4.1.0"
 
 [workspace.dependencies]
 # Local dependencies

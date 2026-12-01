@@ -1194,7 +1194,7 @@ dependencies = [
 
 [[package]]
 name = "stacks-common"
-version = "4.0.7"
+version = "4.1.0"
 dependencies = [
  "chrono",
  "curve25519-dalek",
