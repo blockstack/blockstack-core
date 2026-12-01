@@ -1,0 +1,1 @@
+Moved the p2p network's socket handling behind the `PeerTransport` trait, using `TcpTransport`. The existing TCP behavior is unchanged.
