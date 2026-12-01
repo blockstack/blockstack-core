@@ -4027,7 +4027,11 @@ impl StacksChainState {
                         current_epoch = StacksEpochId::Epoch41;
                     }
                     StacksEpochId::Epoch41 => {
-                        panic!("No defined transition from Epoch41 forward")
+                        receipts.append(&mut clarity_tx.block.initialize_epoch_4_2()?);
+                        current_epoch = StacksEpochId::Epoch42;
+                    }
+                    StacksEpochId::Epoch42 => {
+                        panic!("No defined transition from Epoch42 forward")
                     }
                 }
 
@@ -4955,7 +4959,7 @@ impl StacksChainState {
                     pox_reward_cycle,
                     pox_start_cycle_info,
                 ),
-                StacksEpochId::Epoch40 | StacksEpochId::Epoch41 => {
+                StacksEpochId::Epoch40 | StacksEpochId::Epoch41 | StacksEpochId::Epoch42 => {
                     Self::handle_pox_cycle_start_pox_5(
                         clarity_tx,
                         pox_reward_cycle,
