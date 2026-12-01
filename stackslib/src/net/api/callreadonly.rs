@@ -19,6 +19,7 @@ use std::time::Duration;
 use clarity::vm::analysis::RuntimeCheckErrorKind;
 use clarity::vm::ast::parser::v1::CLARITY_NAME_REGEX;
 use clarity::vm::clarity::ClarityConnection;
+use clarity::vm::contexts::CalleeFilter;
 use clarity::vm::costs::{ExecutionCost, LimitedCostTracker};
 use clarity::vm::errors::ClarityEvalError;
 use clarity::vm::errors::VmExecutionError::{self, RuntimeCheck};
@@ -110,11 +111,11 @@ impl RPCCallReadOnlyRequestHandler {
 
 /// Decode the HTTP request
 impl HttpRequest for RPCCallReadOnlyRequestHandler {
-    fn verb(&self) -> &'static str {
+    fn verb() -> &'static str {
         "POST"
     }
 
-    fn path_regex(&self) -> Regex {
+    fn path_regex() -> Regex {
         Regex::new(&format!(
             "^/v2/contracts/call-read/(?P<address>{})/(?P<contract>{})/(?P<function>{})$",
             *STANDARD_PRINCIPAL_REGEX_STRING, *CONTRACT_NAME_REGEX_STRING, *CLARITY_NAME_REGEX
@@ -254,7 +255,7 @@ impl RPCRequestHandler for RPCCallReadOnlyRequestHandler {
                                         &contract_identifier,
                                         function.as_str(),
                                         arguments,
-                                        false,
+                                        CalleeFilter::PublicOrReadOnly,
                                     )
                                     .map_err(ClarityEvalError::from)
                             },
