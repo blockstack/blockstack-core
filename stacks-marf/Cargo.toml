@@ -17,21 +17,21 @@ slog = { workspace = true }
 stacks-common = { path = "../stacks-common", default-features = false, features = ["rusqlite"] }
 
 # `prefetch_file_range` in `file.rs` calls `posix_fadvise` on Linux.
-[target.'cfg(unix)'.dependencies]
-nix = { workspace = true }
+[target.'cfg(target_os = "linux")'.dependencies]
+nix = { workspace = true, features = ["fs"] }
 
 [target.'cfg(all(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64"), not(any(target_os="windows"))))'.dependencies]
-sha2 = { version = "0.10", features = ["asm"] }
+sha2 = { workspace = true, features = ["asm"] }
 
 [target.'cfg(any(not(any(target_arch = "x86_64", target_arch = "x86", target_arch = "aarch64")), any(target_os = "windows")))'.dependencies]
-sha2 = { version = "0.10" }
+sha2 = { workspace = true }
 
 [dev-dependencies]
-rstest = "0.17.0"
-rstest_reuse = "0.5.0"
+rstest = { workspace = true }
+rstest_reuse = { workspace = true }
 stacks-common = { path = "../stacks-common", features = ["default", "testing"] }
-stdext = "0.3.1"
-tempfile = "3"
+stdext = { workspace = true }
+tempfile = { workspace = true, features = ["default"] }
 
 [features]
 default = []
