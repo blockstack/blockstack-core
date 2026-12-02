@@ -1,0 +1,1 @@
+Added `GET /v3/cycle_calculation_block/{cycle_number}`, which returns metadata (block ID, block hash, consensus hash, height, and burn block hash and height) of the Nakamoto block which calculated the reward set of a given reward cycle.
