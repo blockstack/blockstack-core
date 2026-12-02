@@ -76,6 +76,7 @@
 
 use std::fmt;
 
+use stacks_abi::deploy::DeployRejection;
 use stacks_abi::host::{IMPORT_MODULE, host_function};
 use stacks_abi::limits::Limits;
 use wasmparser::{
@@ -134,13 +135,13 @@ pub enum Rejection {
 }
 
 impl Rejection {
-    /// The rejection reason, as it appears in the receipt.
-    pub fn reason(&self) -> &'static str {
+    /// The rejection reason. Its name is the one a receipt carries.
+    pub fn reason(&self) -> DeployRejection {
         match self {
-            Rejection::ModuleSize { .. } => "module-size",
-            Rejection::InvalidWasm(_) => "invalid-wasm",
-            Rejection::Profile(_) => "profile",
-            Rejection::Imports(_) => "imports",
+            Rejection::ModuleSize { .. } => DeployRejection::ModuleSize,
+            Rejection::InvalidWasm(_) => DeployRejection::InvalidWasm,
+            Rejection::Profile(_) => DeployRejection::Profile,
+            Rejection::Imports(_) => DeployRejection::Imports,
         }
     }
 }

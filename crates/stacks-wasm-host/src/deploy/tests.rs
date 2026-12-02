@@ -1872,16 +1872,25 @@ fn validation_before_profile() {
 #[test]
 fn reasons() {
     let cases = [
-        (Rejection::ModuleSize { size: 2, limit: 1 }, "module-size"),
-        (Rejection::InvalidWasm(String::new()), "invalid-wasm"),
-        (Rejection::Profile(ProfileError::Start), "profile"),
+        (
+            Rejection::ModuleSize { size: 2, limit: 1 },
+            DeployRejection::ModuleSize,
+        ),
+        (
+            Rejection::InvalidWasm(String::new()),
+            DeployRejection::InvalidWasm,
+        ),
+        (
+            Rejection::Profile(ProfileError::Start),
+            DeployRejection::Profile,
+        ),
         (
             Rejection::Imports(ImportError::UnknownFunction(String::new())),
-            "imports",
+            DeployRejection::Imports,
         ),
     ];
     for (rejection, reason) in cases {
         assert_eq!(rejection.reason(), reason);
-        assert!(rejection.to_string().starts_with(reason));
+        assert!(rejection.to_string().starts_with(reason.get_name_str()));
     }
 }
