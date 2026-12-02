@@ -73,6 +73,11 @@ use crate::util_lib::boot::boot_code_id;
 /// The epochs to test for consensus are the current and upcoming epochs.
 /// This constant must be changed when new epochs are introduced.
 /// Note that contract deploys MUST be done in each epoch >= 2.0.
+///
+/// TODO: Epoch 4.2 is defined but deliberately excluded. It is a placeholder for
+/// future consensus-breaking changes with no activation height -- so today it
+/// would only duplicate Epoch 4.1's results across every snapshot. Add it
+/// when 4.2 stabilizes.
 pub const EPOCHS_TO_TEST: &[StacksEpochId] = &[StacksEpochId::Epoch40, StacksEpochId::Epoch41];
 
 /// The latest epoch exercised by the consensus snapshot tests, i.e. the maximum
@@ -165,7 +170,7 @@ pub const fn clarity_versions_for_epoch(epoch: StacksEpochId) -> &'static [Clari
             ClarityVersion::Clarity6,
         ],
         // From Epoch 4.1 deploys cannot pin a version; they run as the epoch default.
-        StacksEpochId::Epoch41 => &[ClarityVersion::Clarity7],
+        StacksEpochId::Epoch41 | StacksEpochId::Epoch42 => &[ClarityVersion::Clarity7],
     }
 }
 
@@ -535,7 +540,8 @@ impl ConsensusChain<'_> {
                     | StacksEpochId::Epoch32
                     | StacksEpochId::Epoch33
                     | StacksEpochId::Epoch34
-                    | StacksEpochId::Epoch41 => {
+                    | StacksEpochId::Epoch41
+                    | StacksEpochId::Epoch42 => {
                         if num_blocks_per_epoch.contains_key(epoch_id) {
                             start_height + 1
                         } else {
@@ -545,11 +551,11 @@ impl ConsensusChain<'_> {
                     // Only reached when a later epoch is exercised (the max
                     // exercised epoch is handled above as open-ended), so
                     // Epoch 4.0 must activate even with no blocks of its own:
-                    // Epoch 4.1 without it is an invalid schedule (PoX-5 would
-                    // never activate). Leave room for
+                    // any later epoch without it is an invalid schedule (PoX-5
+                    // would never activate). Leave room for
                     // `configure_pox_5_transition` to shift the activation to
                     // a PoX-5-safe height - up to two reward cycles - and
-                    // still mine a block before Epoch 4.1.
+                    // still mine a block before the next epoch.
                     StacksEpochId::Epoch40 => start_height + 2 * reward_cycle_length + 1,
                 }
             };
