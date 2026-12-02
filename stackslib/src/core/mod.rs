@@ -57,8 +57,9 @@ pub use stacks_common::consts::{
     PEER_VERSION_EPOCH_2_0, PEER_VERSION_EPOCH_2_05, PEER_VERSION_EPOCH_2_1,
     PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4, PEER_VERSION_EPOCH_2_5,
     PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2, PEER_VERSION_EPOCH_3_3,
-    PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1, PEER_VERSION_MAINNET,
-    PEER_VERSION_MAINNET_MAJOR, PEER_VERSION_TESTNET, PEER_VERSION_TESTNET_MAJOR, STACKS_EPOCH_MAX,
+    PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1, PEER_VERSION_EPOCH_4_2,
+    PEER_VERSION_MAINNET, PEER_VERSION_MAINNET_MAJOR, PEER_VERSION_TESTNET,
+    PEER_VERSION_TESTNET_MAJOR, STACKS_EPOCH_MAX,
 };
 
 // default port
@@ -171,6 +172,8 @@ pub const BITCOIN_MAINNET_STACKS_34_BURN_HEIGHT: u64 = 943_333;
 pub use stacks_common::types::BITCOIN_MAINNET_STACKS_40_BURN_HEIGHT;
 /// This is Epoch-4.1, activation height proposed in SIP-046
 pub const BITCOIN_MAINNET_STACKS_41_BURN_HEIGHT: u64 = 979_500;
+/// This is Epoch-4.2, activation timing TBD. Placeholder until scheduled.
+pub const BITCOIN_MAINNET_STACKS_42_BURN_HEIGHT: u64 = STACKS_EPOCH_MAX;
 
 /// Bitcoin mainline testnet3 activation heights.
 /// TODO: No longer used since testnet3 is dead, so remove.
@@ -191,6 +194,7 @@ pub const BITCOIN_TESTNET_STACKS_33_BURN_HEIGHT: u64 = 30_000_003;
 pub const BITCOIN_TESTNET_STACKS_34_BURN_HEIGHT: u64 = 30_000_004;
 pub const BITCOIN_TESTNET_STACKS_40_BURN_HEIGHT: u64 = 40_000_000;
 pub const BITCOIN_TESTNET_STACKS_41_BURN_HEIGHT: u64 = 40_000_001;
+pub const BITCOIN_TESTNET_STACKS_42_BURN_HEIGHT: u64 = 40_000_002;
 
 pub const BITCOIN_REGTEST_FIRST_BLOCK_HEIGHT: u64 = 0;
 pub const BITCOIN_REGTEST_FIRST_BLOCK_TIMESTAMP: u32 = 0;
@@ -419,9 +423,16 @@ lazy_static! {
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch41,
             start_height: BITCOIN_MAINNET_STACKS_41_BURN_HEIGHT,
-            end_height: STACKS_EPOCH_MAX,
+            end_height: BITCOIN_MAINNET_STACKS_42_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_40,
             network_epoch: PEER_VERSION_EPOCH_4_1
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch42,
+            start_height: BITCOIN_MAINNET_STACKS_42_BURN_HEIGHT,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: BLOCK_LIMIT_MAINNET_40,
+            network_epoch: PEER_VERSION_EPOCH_4_2
         },
     ]);
 }
@@ -529,9 +540,16 @@ lazy_static! {
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch41,
             start_height: BITCOIN_TESTNET_STACKS_41_BURN_HEIGHT,
-            end_height: STACKS_EPOCH_MAX,
+            end_height: BITCOIN_TESTNET_STACKS_42_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_40,
             network_epoch: PEER_VERSION_EPOCH_4_1
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch42,
+            start_height: BITCOIN_TESTNET_STACKS_42_BURN_HEIGHT,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: BLOCK_LIMIT_MAINNET_40,
+            network_epoch: PEER_VERSION_EPOCH_4_2
         },
     ]);
 }
@@ -639,9 +657,16 @@ lazy_static! {
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch41,
             start_height: 13001,
-            end_height: STACKS_EPOCH_MAX,
+            end_height: 14001,
             block_limit: BLOCK_LIMIT_MAINNET_40,
             network_epoch: PEER_VERSION_EPOCH_4_1
+        },
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch42,
+            start_height: 14001,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: BLOCK_LIMIT_MAINNET_40,
+            network_epoch: PEER_VERSION_EPOCH_4_2
         },
     ]);
 }
@@ -701,6 +726,10 @@ pub static STACKS_EPOCH_4_0_MARKER: u8 = 0x11;
 /// *or greater*.
 pub static STACKS_EPOCH_4_1_MARKER: u8 = 0x12;
 
+/// Stacks 4.2 epoch marker.  All block-commits in 4.2 must have a memo bitfield with this value
+/// *or greater*.
+pub static STACKS_EPOCH_4_2_MARKER: u8 = 0x13;
+
 /// Latest Stacks epoch marker. Automatically uses the marker for the highest supported epoch.
 pub static STACKS_EPOCH_LATEST_MARKER: u8 =
     marker_for_epoch(StacksEpochId::latest()).expect("Latest epoch should always have a marker");
@@ -722,6 +751,7 @@ pub const fn marker_for_epoch(epoch_id: StacksEpochId) -> Option<u8> {
         StacksEpochId::Epoch34 => Some(STACKS_EPOCH_3_4_MARKER),
         StacksEpochId::Epoch40 => Some(STACKS_EPOCH_4_0_MARKER),
         StacksEpochId::Epoch41 => Some(STACKS_EPOCH_4_1_MARKER),
+        StacksEpochId::Epoch42 => Some(STACKS_EPOCH_4_2_MARKER),
     }
 }
 

@@ -76,7 +76,7 @@ use stacks::core::{
     PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
     PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
     PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
-    PEER_VERSION_TESTNET,
+    PEER_VERSION_EPOCH_4_2, PEER_VERSION_TESTNET,
 };
 use stacks::net::api::callreadonly::CallReadOnlyRequestBody;
 use stacks::net::api::get_tenures_fork_info::TenureForkingInfo;
@@ -146,7 +146,7 @@ use stacks::config::DEFAULT_MAX_TENURE_BYTES;
 
 use crate::clarity::vm::clarity::ClarityConnection;
 
-pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 15]> = LazyLock::new(|| {
+pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 16]> = LazyLock::new(|| {
     [
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
@@ -264,6 +264,14 @@ pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 15]> = LazyLock::
             end_height: STACKS_EPOCH_MAX,
             block_limit: BLOCK_LIMIT_REGTEST_20,
             network_epoch: PEER_VERSION_EPOCH_4_1,
+        },
+        // Epoch 4.2 is present but disabled, like Epoch 4.1.
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch42,
+            start_height: STACKS_EPOCH_MAX,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: BLOCK_LIMIT_REGTEST_20,
+            network_epoch: PEER_VERSION_EPOCH_4_2,
         },
     ]
 });

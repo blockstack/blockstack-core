@@ -399,14 +399,14 @@ fn test_set_coinbase_intervals() {
     );
 }
 
-/// Preserve the historical format for every epoch preceding the 4.1 switch.
+/// Preserve the historical format for every epoch preceding the 4.1 switch,
+/// and keep the new format for every epoch from 4.1 onward.
 #[test]
 fn test_sbtc_deposit_format_activation() {
     for epoch in (..StacksEpochId::Epoch41).as_slice() {
         assert_eq!(epoch.sbtc_deposit_format(), SbtcDepositFormat::V1);
     }
-    assert_eq!(
-        StacksEpochId::Epoch41.sbtc_deposit_format(),
-        SbtcDepositFormat::V2
-    );
+    for epoch in (StacksEpochId::Epoch41..).as_slice() {
+        assert_eq!(epoch.sbtc_deposit_format(), SbtcDepositFormat::V2);
+    }
 }
