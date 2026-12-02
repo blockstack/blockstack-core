@@ -57,8 +57,10 @@
 //!
 //! In CI, `.github/workflows/_tests-cross-version.yml` installs the latest
 //! release's signer through `.github/actions/stacks-baseline`, builds its node
-//! from the attested source commit, and runs each scenario in its own job. The scenarios are tagged `ci_skip` so the regular bitcoin test
-//! matrix, which has no baseline binary, leaves them out.
+//! from the attested source commit, and runs each scenario in its own job. It
+//! selects the scenarios by their `t_cross` tag; they are also tagged
+//! `ci_skip` so the regular bitcoin test matrix, which has no baseline binary,
+//! leaves them out.
 //!
 //! # Limits
 //!
@@ -85,9 +87,10 @@ use clarity::vm::ContractName;
 use libsigner::v0::messages::{
     BlockRejection, BlockResponse, RejectReason, SignerMessage, SignerMessageTypePrefix,
 };
+use libsigner::SignerEntries;
 use pinny::tag;
 use stacks::chainstate::stacks::StacksPrivateKey;
-use stacks::core::{StacksEpoch, StacksEpochExtension};
+use stacks::core::{StacksEpoch, StacksEpochExtension, NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD};
 use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
 use stacks::types::PublicKey;
 use stacks::util::hash::{to_hex, MerkleHashFunc, Sha512Trunc256Sum};
@@ -486,8 +489,14 @@ fn assert_block_responses_decode(signer_pks: &[StacksPublicKey]) {
 /// signer answered late. A signer that evaluates a proposal after the rest
 /// have already pushed it past the threshold finds the block itself as its
 /// node's tenure tip, so the block "does not confirm the expected parent".
-/// A chain block confirms the parent the chain expects, so this reason can
-/// only come from that timing, unlike every other rejection reason.
+///
+/// The reason code alone does not prove that timing: a signer also gives it
+/// for a real parent or parent-tenure mismatch. No stricter check is made
+/// here because a signer that rejected every block for such a reason would
+/// not sign at all, and each mixed scenario gives both versions more than
+/// 30% of the weight, so the chain would stall and the scenario would fail on
+/// liveness. `rolling_signer_upgrade` is the exception: at every step where
+/// one version holds 30% or less of the weight, such a minority would pass.
 fn is_late_answer(rejection: &BlockRejection) -> bool {
     rejection.response_data.reject_reason == RejectReason::InvalidParentBlock
 }
@@ -535,6 +544,26 @@ fn wait_for_full_acceptance(signer_pks: &[StacksPublicKey]) -> Vec<Sha512Trunc25
         .unwrap_or_else(|e| panic!("Not every signer accepted block {sighash}: {e}"));
     }
     block_hashes
+}
+
+/// Wait until `node`'s tip has not moved for a few seconds. Call this before
+/// clearing the test observer: if a block is appended around the clear, its
+/// signer responses can be dropped while its block event is kept, and the
+/// participation waits then never see those responses.
+fn wait_for_stable_tip(node_config: &stacks::config::Config) {
+    let tip_height = || process_chain_info(node_config).map(|info| info.stacks_tip_height);
+    let deadline = std::time::Instant::now() + Duration::from_secs(180);
+    loop {
+        let before = tip_height();
+        std::thread::sleep(Duration::from_secs(5));
+        if before.is_some() && tip_height() == before {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "The chain tip did not stop moving"
+        );
+    }
 }
 
 /// Wait until block production has settled: every signer has accepted every
@@ -637,37 +666,63 @@ fn latest_update_versions(addresses: &[StacksAddress]) -> Vec<Option<(u64, u64)>
         .collect()
 }
 
-/// The active protocol version an equal-weight signer set with these locally
-/// supported versions agrees on: the highest version supported by at least
-/// 70% of the set, the same rule as `determine_latest_supported_signer_protocol_version`.
-fn expected_active_version(local_versions: &[u64]) -> u64 {
-    let mut candidates: Vec<u64> = local_versions
-        .iter()
-        .copied()
-        .collect::<HashSet<_>>()
-        .into_iter()
-        .collect();
+/// The active protocol version a signer set agrees on, given each signer's
+/// `(locally supported version, weight)`. Written independently of
+/// `determine_latest_supported_signer_protocol_version` but with the same rule:
+/// the highest version whose supporting weight (signers on that version or a
+/// newer one) reaches `floor(total_weight * 7 / 10)`, where `total_weight` is
+/// the weight of the whole set.
+fn expected_active_version(signers: &[(u64, u32)]) -> u64 {
+    let total_weight: u64 = signers.iter().map(|(_, weight)| u64::from(*weight)).sum();
+    let threshold = total_weight * NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD / 10;
+    let mut candidates: Vec<u64> = signers.iter().map(|(version, _)| *version).collect();
     candidates.sort_unstable_by(|a, b| b.cmp(a));
-    let total = local_versions.len() as u64;
+    candidates.dedup();
     candidates
         .into_iter()
         .find(|candidate| {
-            let support = local_versions.iter().filter(|v| *v >= candidate).count() as u64;
-            support >= (total * 7).div_ceil(10)
+            let support: u64 = signers
+                .iter()
+                .filter(|(version, _)| version >= candidate)
+                .map(|(_, weight)| u64::from(*weight))
+                .sum();
+            support >= threshold
         })
-        .expect("at least one version is supported by everyone")
+        .expect("the oldest version is supported by the whole set")
 }
 
-/// Wait until every signer has published a `StateMachineUpdate`, then check
-/// that each one reports the active version the whole set should agree on.
-fn assert_protocol_version_agreement(addresses: &[StacksAddress]) {
+/// Wait until every signer in the current reward set has published a
+/// `StateMachineUpdate`, then check that each one reports the active version
+/// the whole set should agree on. Weights come from the reward set, the same
+/// source each signer builds its `address_weights` from.
+fn assert_protocol_version_agreement<S: SpawnedSignerTrait>(signer_test: &SignerTest<S>) {
+    let reward_cycle = signer_test.get_current_reward_cycle();
+    let weights = SignerEntries::parse(false, &signer_test.get_reward_set_signers(reward_cycle))
+        .expect("Failed to parse the reward set signers")
+        .signer_addr_to_weight;
+    let addresses: Vec<StacksAddress> = signer_test
+        .signer_addresses_versions()
+        .into_iter()
+        .map(|(address, _)| address)
+        .collect();
+    // Production divides by the weight of the whole reward set, so every
+    // member of it must be among the signers checked here.
+    assert_eq!(
+        addresses.iter().collect::<HashSet<_>>(),
+        weights.keys().collect::<HashSet<_>>(),
+        "The test's signers must be exactly the reward set of cycle {reward_cycle}"
+    );
     wait_for(60, || {
-        let versions = latest_update_versions(addresses);
+        let versions = latest_update_versions(&addresses);
         if !versions.iter().all(Option::is_some) {
             return Ok(false);
         }
         let versions: Vec<_> = versions.into_iter().flatten().collect();
-        let local: Vec<_> = versions.iter().map(|(local, _)| *local).collect();
+        let local: Vec<_> = versions
+            .iter()
+            .zip(&addresses)
+            .map(|((local, _), address)| (*local, weights[address]))
+            .collect();
         let expected = expected_active_version(&local);
         Ok(versions.iter().all(|(_, active)| *active == expected))
     })
@@ -686,6 +741,7 @@ fn mine_and_check_participation<S: SpawnedSignerTrait>(
     let sender_addr = tests::to_addr(sender_sk);
     // Cache release advertisements before clearing their observation history.
     let _ = signer_test.signer_addresses_versions();
+    wait_for_stable_tip(&signer_test.running_nodes.conf);
     test_observer::clear();
     // Let whatever the caller mined finish before the first burn block.
     wait_for_signing_to_settle(
@@ -752,17 +808,12 @@ fn mixed_signer_set(num_signers: usize, num_baseline: usize) {
     baseline(&signer_test);
 
     mine_and_check_participation(&signer_test, num_tenures, &sender_sk, send_fee, send_amt);
-    let addresses: Vec<StacksAddress> = signer_test
-        .signer_addresses_versions()
-        .into_iter()
-        .map(|(address, _)| address)
-        .collect();
-    assert_protocol_version_agreement(&addresses);
+    assert_protocol_version_agreement(&signer_test);
     baseline(&signer_test);
     signer_test.shutdown();
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 /// The current miner with a signer set made only of baseline signers: the
@@ -798,7 +849,7 @@ fn current_miner_baseline_signers() {
     signer_test.shutdown();
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 /// Current signers as a blocking minority (4 of 10) among baseline signers.
@@ -808,17 +859,19 @@ fn mixed_signer_set_current_minority() {
     mixed_signer_set(10, 6);
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
-/// Baseline signers as a blocking minority (3 of 10) among current signers.
-/// The active protocol version rolls over to the current one once 70% of the
-/// set supports it, and the baseline minority must still sign every block.
+/// Baseline signers as a blocking minority (4 of 10) among current signers.
+/// The 6 current signers are below the 70% agreement threshold, so the active
+/// protocol version must stay at the baseline's, and every signer on both
+/// sides must still sign every block. Either side holds more than 30% of the
+/// weight, so a side that stopped signing would also stall the chain.
 fn mixed_signer_set_baseline_minority() {
-    mixed_signer_set(10, 3);
+    mixed_signer_set(10, 4);
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 /// Start with only baseline signers, then replace them one at a time with a
@@ -869,20 +922,10 @@ fn rolling_signer_upgrade() {
         );
         signer_test.wait_for_registered();
         mine_and_check_participation(&signer_test, 1, &sender_sk, send_fee, send_amt);
-        let addresses: Vec<_> = signer_test
-            .signer_addresses_versions()
-            .into_iter()
-            .map(|(address, _)| address)
-            .collect();
-        assert_protocol_version_agreement(&addresses);
+        assert_protocol_version_agreement(&signer_test);
     }
 
-    let addresses: Vec<StacksAddress> = signer_test
-        .signer_addresses_versions()
-        .into_iter()
-        .map(|(address, _)| address)
-        .collect();
-    assert_protocol_version_agreement(&addresses);
+    assert_protocol_version_agreement(&signer_test);
     signer_test.shutdown();
 }
 
@@ -934,13 +977,41 @@ tenure_idle_timeout_secs = 77
 
 #[test]
 fn expected_active_version_follows_the_agreement_threshold() {
-    // 70% is enough, 60% is not, and a lone newer signer never wins.
-    assert_eq!(expected_active_version(&[3, 3, 3, 3, 3, 3, 3, 2, 2, 2]), 3);
-    assert_eq!(expected_active_version(&[3, 3, 3, 3, 3, 3, 2, 2, 2, 2]), 2);
-    assert_eq!(expected_active_version(&[2, 2, 2, 2, 5]), 2);
-    assert_eq!(expected_active_version(&[2, 2, 2]), 2);
-    assert_eq!(expected_active_version(&[3, 3, 3, 2, 2]), 2);
-    assert_eq!(expected_active_version(&[3, 3, 3, 3, 2]), 3);
+    /// Pair each version with the same weight.
+    fn equal(versions: &[u64], weight: u32) -> Vec<(u64, u32)> {
+        versions.iter().map(|version| (*version, weight)).collect()
+    }
+    // 70% is enough and 60% is not.
+    assert_eq!(
+        expected_active_version(&equal(&[3, 3, 3, 3, 3, 3, 3, 2, 2, 2], 1)),
+        3
+    );
+    assert_eq!(
+        expected_active_version(&equal(&[3, 3, 3, 3, 3, 3, 2, 2, 2, 2], 1)),
+        2
+    );
+    assert_eq!(expected_active_version(&equal(&[2, 2, 2], 1)), 2);
+    assert_eq!(expected_active_version(&equal(&[3, 3, 3, 3, 2], 1)), 3);
+    // A lone newer signer never wins, and support for a newer version counts
+    // toward every older one.
+    assert_eq!(expected_active_version(&equal(&[2, 2, 2, 2, 5], 1)), 2);
+    assert_eq!(expected_active_version(&equal(&[5, 4, 4, 2, 2], 1)), 4);
+    // The threshold rounds down: 3 of 5 unit weights reach floor(35 / 10) = 3,
+    // although 3 is only 60% of the set.
+    assert_eq!(expected_active_version(&equal(&[3, 3, 3, 2, 2], 1)), 3);
+    // Weight decides, not the signer count: at weight 2 each the threshold is
+    // floor(70 / 10) = 7, which the same 3 of 5 signers (6) do not reach.
+    assert_eq!(expected_active_version(&equal(&[3, 3, 3, 2, 2], 2)), 2);
+    // Unequal weights: one heavy signer outweighs three light ones...
+    assert_eq!(
+        expected_active_version(&[(3, 7), (2, 1), (2, 1), (2, 1)]),
+        3
+    );
+    // ...and four signers holding 60% of the weight do not carry the set.
+    assert_eq!(
+        expected_active_version(&[(3, 3), (3, 1), (3, 1), (3, 1), (2, 4)]),
+        2
+    );
 }
 
 /// Name of the sBTC token stub contract that pox-5 reads balances from.
@@ -1389,6 +1460,7 @@ fn process_node_scenario(miner: bool, upgrade: bool, baseline_signers: bool) {
     // does. Its signer observers are registered only afterwards: while the
     // signers are down, retried deliveries to them would block its p2p
     // thread, and with it the RPC these waits poll.
+    wait_for_stable_tip(&harness.running_nodes.conf);
     test_observer::clear();
     wait_for_signing_to_settle(&harness.running_nodes.conf, &harness.signer_test_pks());
     let signer_configs: Vec<_> = (0..harness.spawned_signers.len())
@@ -1592,35 +1664,35 @@ fn process_node_scenario(miner: bool, upgrade: bool, baseline_signers: bool) {
     harness.shutdown();
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 fn baseline_miner_current_signers() {
     process_node_scenario(true, false, false);
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 fn baseline_follower_current_signers() {
     process_node_scenario(false, false, false);
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 fn node_upgrade_in_place() {
     process_node_scenario(true, true, false);
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 fn baseline_sanity() {
     process_node_scenario(true, false, true);
 }
 
-#[tag(bitcoind, slow, ci_skip)]
+#[tag(t_cross, ci_skip)]
 #[ignore]
 #[test]
 fn current_sanity() {

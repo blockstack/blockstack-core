@@ -1,7 +1,11 @@
 #!/usr/bin/env python3
 # Copyright (C) 2026 Stacks Open Internet Foundation
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Select published, stable release archives according to the checked-in policy."""
+"""Build the cross-version CI matrices.
+
+Default mode selects published, stable release archives according to the
+checked-in policy; `--scenarios` selects the `t_cross`-tagged scenario tests.
+"""
 import json
 from pathlib import Path
 import re
@@ -45,25 +49,33 @@ def baseline_matrix(releases, policy, override=""):
     return result
 
 
-def scenario_matrix(nextest, policy):
-    """Preserve Pinny's exact test paths while giving artifacts safe names."""
+def scenario_matrix(nextest):
+    """Select stacks-node tests tagged `t_cross`, which must all be ignored,
+    keeping Pinny's exact test paths and giving artifacts safe names (the bare
+    test fn name)."""
     cases = nextest["rust-suites"]["stacks-node::bin/stacks-node"]["testcases"]
     rows = []
     for name, case in cases.items():
-        if case["ignored"] and name.startswith("tests::signer::cross_version::"):
+        if re.search(r":t::(?:.*::)?t_cross::", name):
+            # Without `#[ignore]` the scenario would run in the ordinary test
+            # jobs, which have no baseline binaries, and drop out of this matrix.
+            if not case["ignored"]:
+                raise ValueError(f"Cross-version scenario is not #[ignore]d: {name}")
             identifier = name.split("::t::", 1)[0].split("::")[-1]
+            if any(row["id"] == identifier for row in rows):
+                raise ValueError(f"Duplicate cross-version scenario id: {identifier}")
             rows.append({"name": name, "id": identifier})
-    if sorted(row["id"] for row in rows) != sorted(policy["scenarios"]):
-        raise ValueError("Compiled scenarios do not match the support policy")
+    if not rows:
+        raise ValueError("No tests tagged t_cross were selected")
     return rows
 
 
 if __name__ == "__main__":
-    policy = json.loads((Path(__file__).parent.parent / "cross-version/policy.json").read_text())
     if sys.argv[1] == "--scenarios":
-        result = scenario_matrix(json.loads(Path(sys.argv[2]).read_text()), policy)
+        result = scenario_matrix(json.loads(Path(sys.argv[2]).read_text()))
         output = "tests"
     else:
+        policy = json.loads((Path(__file__).parent.parent / "cross-version/policy.json").read_text())
         result = baseline_matrix(json.loads(Path(sys.argv[1]).read_text()), policy, sys.argv[2])
         output = "versions"
     print(output + "=" + json.dumps(result, separators=(",", ":")))

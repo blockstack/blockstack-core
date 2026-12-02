@@ -83,6 +83,9 @@ jobs:
     name: Build Baseline Node (${{ matrix.baseline.version }})
     needs: resolve-baseline
     runs-on: ubuntu-latest
+    # An advisory baseline must not block CI, including when its build fails;
+    # matches the scenario job's setting
+    continue-on-error: ${{ !matrix.baseline.required }}
     strategy:
       fail-fast: false
       matrix:
@@ -150,6 +153,52 @@ jobs:
           path: baseline-node/stacks-node
           retention-days: 1
 
+  # Build the code under test's stacks-node and stacks-signer with the
+  # `testing` feature, as subprocess binaries for the scenario jobs. Only
+  # cross-version jobs use them, so they are built here rather than in the
+  # nextest archive job that every test workflow waits on.
+  build-current-bins:
+    name: Build Current Binaries
+    runs-on: ubuntu-latest
+    steps:
+      # No `ref`: build the same commit as the nextest archive, which holds
+      # the embedded node and signers these binaries run alongside.
+      - name: Checkout the latest code
+        uses: $/.github/wrappers/checkout
+
+      - name: Setup Rust Toolchain
+        uses: ./.github/actions/setup-rust-toolchain
+        with:
+          cache: 'true'
+
+      # Install mold linker and clang (faster than default)
+      - name: Install mold Linker (and clang)
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mold clang
+
+      - name: Build current cross-version binaries
+        shell: bash
+        env:
+          RUSTFLAGS: "-C linker=clang -C link-arg=-fuse-ld=mold"
+          CARGO_INCREMENTAL: 0
+        run: |
+          set -euo pipefail
+          cargo build --locked -p stacks-node -p stacks-signer --features testing
+          mkdir -p cross-version-bins
+          cp target/debug/stacks-node target/debug/stacks-signer cross-version-bins/
+          tar -czf cross-version-bins.tar.gz -C cross-version-bins stacks-node stacks-signer
+
+      # Share the build only with scenario jobs in the same workflow run.
+      - name: Upload current cross-version binaries
+        uses: ./.github/wrappers/upload-artifact
+        with:
+          name: cross-version-bins
+          path: cross-version-bins.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
   # Every scenario uses fixed ports, so each one gets its own job
   generate-tests:
     name: Generate Test Matrix
@@ -171,7 +220,8 @@ jobs:
           action: restore
           archive-file: ${{ inputs.archive-file }}
 
-      # List the ignored tests of the cross-version module
+      # List the stacks-node tests tagged `t_cross` (Pinny tag path segment);
+      # the script keeps the ignored ones and fails if none are selected
       - name: List cross-version scenarios
         id: list
         env:
@@ -183,7 +233,7 @@ jobs:
           cargo nextest list \
             --archive-file "$TEST_ARCHIVE_FILE" \
             -T json \
-            -E 'binary_id(=stacks-node::bin/stacks-node) & test(/^tests::signer::cross_version::/)' \
+            -E 'binary_id(=stacks-node::bin/stacks-node) & test(/:t::(.*::)?t_cross::/)' \
             > nextest_output.json
 
           python3 .github/scripts/cross_version_matrix.py --scenarios nextest_output.json >> "$GITHUB_OUTPUT"
@@ -194,8 +244,9 @@ jobs:
     needs:
       - resolve-baseline
       - build-baseline-node
+      - build-current-bins
       - generate-tests
-    if: always() && !cancelled() && needs.resolve-baseline.result == 'success' && needs.generate-tests.result == 'success'
+    if: always() && !cancelled() && needs.resolve-baseline.result == 'success' && needs.build-current-bins.result == 'success' && needs.generate-tests.result == 'success'
     runs-on: ubuntu-latest
     continue-on-error: ${{ !matrix.baseline.required }}
     strategy:
@@ -275,6 +326,7 @@ jobs:
     name: Check Tests
     needs:
       - resolve-baseline
+      - build-current-bins
       - generate-tests
       - cross-version-tests
     if: |
