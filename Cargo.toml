@@ -28,7 +28,7 @@ exclude = ["contrib/tools/config-docs-generator"]
 [workspace.package]
 # Update this value when a new release is created. The node and signer are
 # released together and share this version.
-version = "4.0.7"
+version = "4.1.0"
 
 [workspace.dependencies]
 # Local dependencies
@@ -36,7 +36,7 @@ stacks-profiler = { path = "stacks-profiler" }
 stacks-profiler-macros = { path = "stacks-profiler-macros" }
 
 # Dependencies we want to keep the same between workspace members
-ed25519-dalek = { version = "2.1.1", default-features = false }
+ed25519-dalek = { version = "3.0.0", default-features = false }
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 lazy_static = "1.4.0"
 madhouse = { git = "https://github.com/stacks-network/madhouse-rs.git", rev = "f83f8ea649182c40b9dbd1b90f8de86261b91fe7" } #v0.2.1
