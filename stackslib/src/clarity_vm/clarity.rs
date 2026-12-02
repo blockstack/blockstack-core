@@ -21,7 +21,7 @@ use clarity::consts::CHAIN_ID_TESTNET;
 use clarity::vm::analysis::AnalysisDatabase;
 pub use clarity::vm::clarity::{ClarityConnection, ClarityError};
 use clarity::vm::clarity::{TransactionConfig, TransactionConnection, TransactionOutput};
-use clarity::vm::contexts::{AssetMap, OwnedEnvironment};
+use clarity::vm::contexts::{AssetMap, CalleeFilter, OwnedEnvironment};
 use clarity::vm::costs::{CostTracker, ExecutionCost, LimitedCostTracker};
 use clarity::vm::database::{
     BurnStateDB, ClarityBackingStore, ClarityDatabase, ClarityExecutionCache, HeadersDB,
@@ -2190,6 +2190,32 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
         })
     }
 
+    pub fn initialize_epoch_4_2(&mut self) -> Result<Vec<StacksTransactionReceipt>, ClarityError> {
+        // use the `using!` statement to ensure that the old cost_tracker is placed
+        //  back in all branches after initialization
+        using!(self.cost_track, "cost tracker", |old_cost_tracker| {
+            // epoch initialization is *free*.
+            // NOTE: this also means that cost functions won't be evaluated.
+            self.cost_track.replace(LimitedCostTracker::new_free());
+            self.epoch = StacksEpochId::Epoch42;
+            self.as_transaction(|tx_conn| {
+                // bump the epoch in the Clarity DB
+                tx_conn
+                    .with_clarity_db(|db| {
+                        db.set_clarity_epoch_version(StacksEpochId::Epoch42)?;
+                        Ok(())
+                    })
+                    .unwrap();
+
+                // require 4.2 rules henceforth in this connection as well
+                tx_conn.epoch = StacksEpochId::Epoch42;
+            });
+
+            info!("Epoch 4.2 initialized");
+            (old_cost_tracker, Ok(vec![]))
+        })
+    }
+
     pub fn start_transaction_processing(&mut self) -> ClarityTransactionConnection<'_, '_> {
         ClarityTransactionConnection::new(
             &mut self.datastore,
@@ -2494,7 +2520,13 @@ impl ClarityTransactionConnection<'_, '_> {
                         None,
                         None,
                         |exec_state, invoke_ctx| {
-                            exec_state.execute_contract(invoke_ctx, contract, method, args, true)
+                            exec_state.execute_contract(
+                                invoke_ctx,
+                                contract,
+                                method,
+                                args,
+                                CalleeFilter::ReadOnly,
+                            )
                         },
                     )
                     .map_err(ClarityError::from)

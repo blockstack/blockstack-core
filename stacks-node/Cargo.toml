@@ -5,7 +5,6 @@ authors = ["Jude Nelson <jude@stacks.org>", "Aaron Blankstein <aaron@blockstack.
 edition = "2021"
 
 [dependencies]
-lazy_static = "1.4.0"
 pico-args = "0.5.0"
 serde = { workspace = true }
 serde_derive = { workspace = true }
@@ -13,7 +12,7 @@ serde_json = { workspace = true, features = ["raw_value"] }
 stacks = { package = "stackslib", path = "../stackslib" }
 stacks-marf = { path = "../stacks-marf" }
 stx-genesis = { path = "../stx-genesis"}
-base64 = "0.12.0"
+base64 = { workspace = true }
 backtrace = "0.3.77"
 libc = "0.2.151"
 slog = { workspace = true }
@@ -24,7 +23,6 @@ regex = "1"
 libsigner = { path = "../libsigner" }
 url = "2.1.0"
 rand = { workspace = true }
-hashbrown = { workspace = true }
 rusqlite = { workspace = true }
 tiny_http = { version = "0.12.0", optional = true }
 thiserror = { workspace = true }
@@ -44,15 +42,15 @@ stacks-signer = { path = "../stacks-signer", features = ["testing"] }
 stacks-inspect = { path = "../contrib/stacks-inspect", default-features = false }
 tracing = "0.1.37"
 tracing-subscriber = { version = "0.3.17", features = ["env-filter"] }
-mutants = "0.0.3"
+mutants = { workspace = true }
 tiny_http = "0.12.0"
-tempfile = "3.3"
+tempfile = { workspace = true, features = ["default"] }
 mockito = "1.5"
 serial_test = "4.0.1"
 pinny = { workspace = true }
 madhouse = { workspace = true }
-proptest = "1.6.*"
-stdext = "0.3.1"
+proptest = { workspace = true, features = ["default"] }
+stdext = { workspace = true }
 testcontainers =  { version = "0.28.0", features = ["blocking"] }
 
 [features]
@@ -61,6 +59,8 @@ slog_json = ["stacks/slog_json", "stacks-common/slog_json", "clarity/slog_json"]
 prod-genesis-chainstate = []
 default = []
 testing = ["stacks-common/testing", "stacks/testing", "stacks-marf/testing", "clarity/testing"]
+# Runtime benchmark controls (e.g. `/bench` RPCs)
+bench-hooks = ["stacks/bench-hooks"]
 
 [package.metadata.pinny]
 allowed = ["ci_skip"]

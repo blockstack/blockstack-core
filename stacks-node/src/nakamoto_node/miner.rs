@@ -105,6 +105,11 @@ pub static TEST_P2P_BROADCAST_STALL: LazyLock<TestFlag<bool>> = LazyLock::new(Te
 // Test flag to skip pushing blocks to the signers
 pub static TEST_BLOCK_PUSH_SKIP: LazyLock<TestFlag<bool>> = LazyLock::new(TestFlag::default);
 #[cfg(test)]
+// Test flag to make the BlockPushed StackerDB upload report a failure. The upload itself is still
+// performed, so the chunk may reach the signers even though the miner sees an error.
+pub static TEST_BLOCK_PUSHED_UPLOAD_FAIL: LazyLock<TestFlag<bool>> =
+    LazyLock::new(TestFlag::default);
+#[cfg(test)]
 // Test flag to indicate the block that the miner most recently tried to broadcast
 pub static TEST_MINER_BROADCASTING_BLOCK: LazyLock<TestFlag<NakamotoBlock>> =
     LazyLock::new(TestFlag::default);
@@ -156,6 +161,9 @@ pub fn fault_injection_unstall_miner() {
 /// If the miner was interrupted while mining a block, how long should the
 ///  miner thread sleep before trying again?
 const ABORT_TRY_AGAIN_MS: u64 = 200;
+/// While waiting for its last mined block to be processed, how often should the miner
+///  re-announce it to the chains coordinator?
+const REANNOUNCE_UNPROCESSED_BLOCK_SECS: u64 = 5;
 
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug)]
@@ -533,6 +541,16 @@ impl BlockMinerThread {
         false
     }
 
+    #[cfg(test)]
+    fn fault_injection_block_pushed_upload_fail() -> bool {
+        TEST_BLOCK_PUSHED_UPLOAD_FAIL.get()
+    }
+
+    #[cfg(not(test))]
+    fn fault_injection_block_pushed_upload_fail() -> bool {
+        false
+    }
+
     /// Stall the miner based on the `TEST_MINE_STALL` flag.
     /// Block the miner until the test flag is set to `NotStalled`.
     #[cfg(test)]
@@ -550,6 +568,19 @@ impl BlockMinerThread {
 
     #[cfg(not(test))]
     fn fault_injection_miner_stall() {}
+
+    /// Hold the miner while mining is paused through `POST /bench/v1/miner`; while held, the
+    /// endpoint reports mining as `paused`. Returns early if the miner is aborted (e.g. a new
+    /// burn block) or the node shuts down, so the caller's abort check still applies.
+    #[cfg(feature = "bench-hooks")]
+    fn bench_hooks_miner_stall(&self) {
+        stacks::bench_hooks::miner::hold_while_paused(Duration::from_millis(20), || {
+            self.is_aborted() || !self.globals.keep_running()
+        });
+    }
+
+    #[cfg(not(feature = "bench-hooks"))]
+    fn bench_hooks_miner_stall(&self) {}
 
     pub fn run_miner(
         mut self,
@@ -667,6 +698,7 @@ impl BlockMinerThread {
         reward_set: &RewardSet,
     ) -> Result<(), NakamotoNodeError> {
         Self::fault_injection_miner_stall();
+        self.bench_hooks_miner_stall();
         // Check the abort flag first: every retryable error path loops back
         // through this function, so this check guarantees that a retry loop
         // can always be stopped by the relayer, even if the failing step
@@ -1018,28 +1050,44 @@ impl BlockMinerThread {
         *last_block_rejected = false;
 
         new_block.header.signer_signature = signer_signature;
+        // `broadcast()` only fails if the block was not stored. Once it is stored, it has also
+        // been announced to the chains coordinator and recorded as `last_block_mined`.
         if let Err(e) = self.broadcast(new_block.clone(), reward_set, stackerdbs) {
-            warn!("Error accepting own block: {e:?}. Will try mining again.");
-            return Ok(false);
-        } else {
-            info!(
-                "Miner: Block signed by signer set and broadcasted";
+            warn!("Failed to store own block: {e:?}. Will try mining again.";
                 "signer_signature_hash" => %new_block.header.signer_signature_hash(),
-                "stacks_block_hash" => %new_block.header.block_hash(),
                 "stacks_block_id" => %new_block.header.block_id(),
                 "block_height" => new_block.header.chain_length,
                 "consensus_hash" => %new_block.header.consensus_hash,
             );
-
-            // The mempool walk advanced the caches past the transactions
-            // included in this block, so they are consistent with the
-            // chainstate as of the block we just broadcast — which is the
-            // parent we expect to build on next.
-            self.mempool_caches_valid_for = Some(new_block.header.block_id());
-            // Block was accepted — clear any single-block exclusions
-            self.temporarily_excluded_txids.clear();
+            return Ok(false);
         }
 
+        info!(
+            "Miner: Block signed by signer set and broadcasted";
+            "signer_signature_hash" => %new_block.header.signer_signature_hash(),
+            "stacks_block_hash" => %new_block.header.block_hash(),
+            "stacks_block_id" => %new_block.header.block_id(),
+            "block_height" => new_block.header.chain_length,
+            "consensus_hash" => %new_block.header.consensus_hash,
+        );
+
+        // The mempool walk advanced the caches past the transactions
+        // included in this block, so they are consistent with the
+        // chainstate as of the block we just broadcast — which is the
+        // parent we expect to build on next.
+        self.mempool_caches_valid_for = Some(new_block.header.block_id());
+        // Block was accepted — clear any single-block exclusions
+        self.temporarily_excluded_txids.clear();
+        Ok(true)
+    }
+
+    /// Record a block that this miner has just stored (or that was already stored) as mined,
+    /// and wake up the chains coordinator so it processes the block.
+    ///
+    /// This must run as soon as the block is in the staging DB: nothing else announces the
+    /// miner's own block, and the next block is built on processed blocks only, so a missed
+    /// announcement leaves the miner building on a stale parent.
+    fn record_and_announce_mined_block(&mut self, block: &NakamotoBlock) {
         // update mined-block counters and mined-tenure counters
         self.globals.counters.bump_naka_mined_blocks();
         if self.last_block_mined.is_none() {
@@ -1048,15 +1096,14 @@ impl BlockMinerThread {
         }
 
         // wake up chains coordinator
-        Self::fault_injection_block_announce_stall(&new_block);
+        Self::fault_injection_block_announce_stall(block);
         self.globals.coord().announce_new_stacks_block();
 
         self.last_block_mined = Some((
-            new_block.header.consensus_hash.clone(),
-            new_block.header.block_hash(),
+            block.header.consensus_hash.clone(),
+            block.header.block_hash(),
         ));
         self.mined_blocks += 1;
-        Ok(true)
     }
 
     /// Blocks until the most recently mined block has been fully processed by the chainstate
@@ -1082,6 +1129,7 @@ impl BlockMinerThread {
             return Ok(());
         }
 
+        let mut last_announce = Instant::now();
         loop {
             let processed = match chain_state
                 .nakamoto_blocks_db()
@@ -1110,6 +1158,20 @@ impl BlockMinerThread {
                 .is_blocked()
             {
                 return Ok(());
+            }
+
+            // Defense in depth: a stored block whose announcement was missed would otherwise
+            // sit unprocessed until the next sortition, with the miner unable to build on it.
+            // The miner is idle here, so an empty chains coordinator pass is harmless.
+            if !processed
+                && last_announce.elapsed() >= Duration::from_secs(REANNOUNCE_UNPROCESSED_BLOCK_SECS)
+            {
+                debug!("Miner: last mined block is still unprocessed, re-announcing it to the chains coordinator";
+                    "consensus_hash" => %last_consensus_hash,
+                    "block_hash" => %last_bhh,
+                );
+                self.globals.coord().announce_new_stacks_block();
+                last_announce = Instant::now();
             }
 
             thread::sleep(Duration::from_millis(ABORT_TRY_AGAIN_MS));
@@ -1294,13 +1356,18 @@ impl BlockMinerThread {
         )?;
 
         if !accepted {
-            // this can happen if the p2p network and relayer manage to receive this block prior to
+            // `accept_block` returns false only when a copy of this block is already present:
+            // either it has already been processed, or a copy with the same block hash is
+            // already staged with at least as much signing weight (or was orphaned). This
+            // can happen if the p2p network and relayer manage to receive this block prior to
             // the thread reaching this point -- this can happen because the signers broadcast the
             // signed block to the nodes independent of the miner, so the miner itself can receive
             // and store its own block outside of this thread.
             debug!("Did NOT accept block {} we mined", &block.block_id());
 
-            // not much we can do here, but try and mine again and hope we produce a valid one.
+            // Nothing to store or relay. The caller still treats the block as mined: it
+            // announces it to the chains coordinator, records it as the last block mined, and
+            // pushes it to the signers.
             return Ok(());
         }
 
@@ -1323,6 +1390,12 @@ impl BlockMinerThread {
         Ok(())
     }
 
+    /// Store a signed block, announce it to the chains coordinator, broadcast it via the p2p
+    /// network, and push it to the signers via the miners StackerDB.
+    ///
+    /// Returns `Err` only if the block was NOT stored. Once the block is stored, it is
+    /// announced to the chains coordinator and recorded as this miner's last mined block, and
+    /// any later failure (such as the BlockPushed StackerDB upload) is logged but not returned.
     fn broadcast(
         &mut self,
         block: NakamotoBlock,
@@ -1331,6 +1404,7 @@ impl BlockMinerThread {
     ) -> Result<(), NakamotoNodeError> {
         if self.config.get_node_config(false).mock_mining {
             // If we're mock mining, we don't actually broadcast the block.
+            self.record_and_announce_mined_block(&block);
             return Ok(());
         }
 
@@ -1350,49 +1424,84 @@ impl BlockMinerThread {
         )
         .expect("FATAL: could not open sortition DB");
 
-        // push block via p2p block push
+        // store the block and push it via p2p block push
         self.broadcast_p2p(&sort_db, &mut chain_state, &block, reward_set)
             .map_err(NakamotoNodeError::AcceptFailure)?;
 
+        // The block is stored. Announce it right away, so that a slow or failed StackerDB
+        // upload below cannot delay (or prevent) its processing.
+        self.record_and_announce_mined_block(&block);
+
+        // also, push block via stackerdb to make sure stackers get it
+        let block_id = block.block_id();
+        let signer_signature_hash = block.header.signer_signature_hash();
+        let block_height = block.header.chain_length;
+        let consensus_hash = block.header.consensus_hash.clone();
+        if let Err(e) = self.push_block_to_signers(block, &sort_db, chain_state.mainnet, stackerdbs)
+        {
+            warn!("Failed to push mined block to the signers via StackerDB; it is stored and will be processed: {e:?}";
+                "stacks_block_id" => %block_id,
+                "signer_signature_hash" => %signer_signature_hash,
+                "block_height" => block_height,
+                "consensus_hash" => %consensus_hash,
+            );
+        }
+        Ok(())
+    }
+
+    /// Upload a `SignerMessage::BlockPushed` for `block` to this miner's slot in the miners
+    /// StackerDB, so that the signers learn that it has been globally accepted.
+    fn push_block_to_signers(
+        &self,
+        block: NakamotoBlock,
+        sort_db: &SortitionDB,
+        mainnet: bool,
+        stackerdbs: &StackerDBs,
+    ) -> Result<(), NakamotoNodeError> {
         let Some(ref miner_privkey) = self.config.miner.mining_key else {
-            // should be unreachable, but we can't borrow this above broadcast_p2p() since it's
-            // mutable
             return Err(NakamotoNodeError::MinerConfigurationFailed(
                 "No mining key configured, cannot mine",
             ));
         };
 
-        // also, push block via stackerdb to make sure stackers get it
         let rpc_socket = self.config.node.get_rpc_loopback().ok_or_else(|| {
             NakamotoNodeError::MinerConfigurationFailed("Failed to get RPC loopback socket")
         })?;
-        let miners_contract_id = boot_code_id(MINERS_NAME, chain_state.mainnet);
+        let miners_contract_id = boot_code_id(MINERS_NAME, mainnet);
         let mut miners_session = StackerDBSession::new(
             &rpc_socket.to_string(),
             miners_contract_id,
             self.config.miner.stackerdb_timeout,
         );
 
+        let block_id = block.block_id();
         if Self::fault_injection_skip_block_push() {
-            warn!(
-                "Fault injection: Skipping block push for {}",
-                block.block_id()
-            );
+            warn!("Fault injection: Skipping block push for {block_id}");
             return Ok(());
         }
 
-        SignerCoordinator::send_miners_message(
+        let result = SignerCoordinator::send_miners_message(
             miner_privkey,
-            &sort_db,
+            sort_db,
             &self.burn_block,
             stackerdbs,
             SignerMessage::BlockPushed(block),
             MinerSlotID::BlockPushed,
-            chain_state.mainnet,
+            mainnet,
             &mut miners_session,
             &self.burn_election_block.consensus_hash,
             &self.miner_db,
-        )
+        );
+
+        if Self::fault_injection_block_pushed_upload_fail() {
+            warn!("Fault injection: Reporting BlockPushed upload failure after the upload was attempted";
+                "stacks_block_id" => %block_id,
+                "upload_result" => ?result,
+            );
+            return Err(NakamotoNodeError::FaultInjection);
+        }
+
+        result
     }
 
     /// Get the coinbase recipient address, if set in the config and if allowed in this epoch

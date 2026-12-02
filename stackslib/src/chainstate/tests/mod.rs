@@ -31,7 +31,7 @@ use clarity::consts::{
     PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
     PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
     PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
-    STACKS_EPOCH_MAX,
+    PEER_VERSION_EPOCH_4_2, STACKS_EPOCH_MAX,
 };
 use clarity::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, StacksAddress, StacksBlockId, TrieHash,
@@ -2677,9 +2677,16 @@ impl<'a> TestChainstate<'a> {
             StacksEpoch {
                 epoch_id: StacksEpochId::Epoch41,
                 start_height: first_burnchain_height + 19,
-                end_height: STACKS_EPOCH_MAX,
+                end_height: first_burnchain_height + 20,
                 block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
                 network_epoch: PEER_VERSION_EPOCH_4_1,
+            },
+            StacksEpoch {
+                epoch_id: StacksEpochId::Epoch42,
+                start_height: first_burnchain_height + 20,
+                end_height: STACKS_EPOCH_MAX,
+                block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
+                network_epoch: PEER_VERSION_EPOCH_4_2,
             },
         ])
     }
@@ -2797,9 +2804,16 @@ impl<'a> TestChainstate<'a> {
             StacksEpoch {
                 epoch_id: StacksEpochId::Epoch41,
                 start_height: first_burnchain_height + 47,
-                end_height: STACKS_EPOCH_MAX,
+                end_height: first_burnchain_height + 48,
                 block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
                 network_epoch: PEER_VERSION_EPOCH_4_1,
+            },
+            StacksEpoch {
+                epoch_id: StacksEpochId::Epoch42,
+                start_height: first_burnchain_height + 48,
+                end_height: STACKS_EPOCH_MAX,
+                block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
+                network_epoch: PEER_VERSION_EPOCH_4_2,
             },
         ])
     }
@@ -2842,6 +2856,7 @@ fn advance_through_all_epochs() {
         StacksEpochId::Epoch34,
         StacksEpochId::Epoch40,
         StacksEpochId::Epoch41,
+        StacksEpochId::Epoch42,
     ] {
         chainstate.advance_to_epoch_boundary(&privk, target_epoch);
         let burn_block_height = chainstate.get_burn_block_height();
@@ -2893,8 +2908,29 @@ fn reject_epoch_41_schedule_without_epoch_40() {
 /// `advance_through_all_epochs` stops one block *short* of each activation
 /// height, so nothing else executes the 4.0 -> 4.1 transition arm.
 fn advance_into_epoch_41_runs_the_epoch_transition() {
+    assert_advance_into_epoch_runs_the_epoch_transition(function_name!(), StacksEpochId::Epoch41);
+}
+
+#[test]
+/// Cross the Epoch 4.1 -> 4.2 boundary for real.
+///
+/// `advance_through_all_epochs` stops one block *short* of each activation
+/// height, so nothing else executes the 4.1 -> 4.2 transition arm.
+fn advance_into_epoch_42_runs_the_epoch_transition() {
+    assert_advance_into_epoch_runs_the_epoch_transition(function_name!(), StacksEpochId::Epoch42);
+}
+
+/// Boot a chainstate on [`TestChainstate::all_epochs`], advance into
+/// `target_epoch`, and check that its epoch initializer ran.
+///
+/// The initializers for the epochs this covers deploy nothing, so the
+/// persisted Clarity epoch is their only observable effect.
+fn assert_advance_into_epoch_runs_the_epoch_transition(
+    test_name: &str,
+    target_epoch: StacksEpochId,
+) {
     let privk = StacksPrivateKey::random();
-    let mut boot_plan = NakamotoBootPlan::new(function_name!())
+    let mut boot_plan = NakamotoBootPlan::new(test_name)
         .with_pox_constants(7, 3)
         .with_private_key(privk.clone());
     let first_burnchain_height = (boot_plan.pox_constants.pox_4_activation_height
@@ -2904,7 +2940,7 @@ fn advance_into_epoch_41_runs_the_epoch_transition() {
     boot_plan = boot_plan.with_epochs(epochs);
     let mut chainstate = boot_plan.to_chainstate(None, Some(first_burnchain_height));
 
-    chainstate.advance_into_epoch(&privk, StacksEpochId::Epoch41);
+    chainstate.advance_into_epoch(&privk, target_epoch);
 
     let burn_block_height = chainstate.get_burn_block_height();
     let current_epoch =
@@ -2912,10 +2948,8 @@ fn advance_into_epoch_41_runs_the_epoch_transition() {
             .unwrap()
             .unwrap()
             .epoch_id;
-    assert_eq!(current_epoch, StacksEpochId::Epoch41);
+    assert_eq!(current_epoch, target_epoch);
 
-    // `initialize_epoch_4_1` deploys nothing, so the persisted Clarity epoch is
-    // its only observable effect.
     let sortdb = chainstate.sortdb.take().unwrap();
     let (consensus_hash, block_bhh) =
         SortitionDB::get_canonical_stacks_chain_tip_hash(sortdb.conn()).unwrap();
@@ -2928,9 +2962,8 @@ fn advance_into_epoch_41_runs_the_epoch_transition() {
     chainstate.sortdb = Some(sortdb);
 
     assert_eq!(
-        clarity_epoch,
-        StacksEpochId::Epoch41,
-        "initialize_epoch_4_1 must bump the Clarity DB epoch version"
+        clarity_epoch, target_epoch,
+        "the {target_epoch} initializer must bump the Clarity DB epoch version"
     );
 }
 
