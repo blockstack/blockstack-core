@@ -401,6 +401,13 @@ fn limits_v1() {
         transaction_memory,
         wasm_stack,
         module_size,
+        types,
+        type_params,
+        type_results,
+        functions,
+        function_locals,
+        block_depth,
+        control_values,
         nft_identifier,
         storage_key,
         storage_value,
@@ -423,6 +430,13 @@ fn limits_v1() {
     assert_eq!(table_entries, 16 * KIB);
     assert_eq!(wasm_stack, 64 * KIB);
     assert_eq!(module_size, MIB);
+    assert_eq!(types, 4096);
+    assert_eq!(type_params, 32);
+    assert_eq!(type_results, 32);
+    assert_eq!(functions, 10_000);
+    assert_eq!(function_locals, 1024);
+    assert_eq!(block_depth, 1024);
+    assert_eq!(control_values, 1_000_000);
     assert_eq!(transaction_event_bytes, 4 * MIB);
 
     // What the values must satisfy whatever they become: an instance fits the

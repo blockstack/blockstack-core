@@ -1,0 +1,60 @@
+[package]
+name = "stacks-wasm-host"
+version = "0.1.0"
+license = "GPL-3.0"
+homepage = "https://github.com/stacks-network/stacks-core"
+repository = "https://github.com/stacks-network/stacks-core"
+description = "Runtime for Wasm contracts under the Stacks chain ABI: the pinned engine and deploy validation"
+keywords = ["stacks", "stx", "blockchain", "wasm", "abi"]
+edition = "2024"
+
+[lib]
+name = "stacks_wasm_host"
+path = "src/lib.rs"
+
+[dependencies]
+clarity-types = { package = "clarity-types", path = "../../clarity-types", default-features = false }
+stacks-abi = { package = "stacks-abi", path = "../stacks-abi", default-features = false }
+stacks-transactions = { package = "stacks-transactions", path = "../stacks-transactions", default-features = false }
+# `std`, `validate` and `auto-dispatch`. `validate` is required: without it
+# wasmi has no proposal setters on `Config` (`floats`, `wasm_*`) and no safe
+# `Module::new`. `auto-dispatch` is required: without it (and without
+# `portable-dispatch`) wasmi always uses its tail-call dispatch, which can
+# overflow the native stack where LLVM does not emit tail calls (wasm32 without
+# the `tail-call` target feature, builds with debug assertions); with it wasmi
+# falls back to the portable loop dispatch there. Both run the same bytecode
+# and charge the same fuel. Left off on purpose: `wat` (no text-format parsing
+# in the consensus path), `simd` (SIMD is not part of the ABI; off also removes
+# the setters), `memory64` (likewise), `hash-collections` (B-tree collections,
+# no hashing), `deterministic` (NaN canonicalization; floats are rejected
+# anyway), `extra-checks`, `debug`, `indirect-dispatch`, `unstable` (nightly
+# tail-call features), `stable` (only cancels `unstable`, which is off),
+# `libm` (float math for builds without `std`; floats are rejected and `std`
+# is on), `portable-dispatch` (forces the loop dispatch everywhere;
+# `auto-dispatch` already picks it where tail calls are unsafe),
+# `prefer-btree-collections` (B-tree collections are already used, since
+# `hash-collections` is off).
+wasmi = { workspace = true, features = ["auto-dispatch", "std", "validate"] }
+# The same crate wasmi validates with (wasmi 2.0.4 depends on 0.228.0), so the
+# host's `WasmFeatures` is wasmi's. `validate` for the validator, `features`
+# for runtime control of `WasmFeatures`, `std`. `component-model`, `simd`,
+# `serde` and `hash-collections` stay off.
+wasmparser = { workspace = true, features = ["features", "std", "validate"] }
+
+[dev-dependencies]
+# Tests write modules in the text format. The version is unrelated to the
+# pinned wasmparser: `wat` only produces test input, and the validator that
+# decides is the pinned one.
+wat = "1.228.0"
+
+# Run the tests against the Wasm build as well.
+[target.'cfg(target_family = "wasm")'.dev-dependencies]
+wasm-bindgen-test = "0.3"
+
+[features]
+default = []
+wasm-web = [
+    "clarity-types/wasm-web",
+    "stacks-abi/wasm-web",
+    "stacks-transactions/wasm-web",
+]

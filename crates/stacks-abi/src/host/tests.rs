@@ -21,6 +21,7 @@ use wasm_bindgen_test::wasm_bindgen_test as test;
 
 use super::Charge::*;
 use super::{Group, HOST_FUNCTIONS, LEN_NONE, ParamKind, ResultKind, ValType, host_function};
+use crate::limits::Limits;
 
 /// Lowercase words of letters and digits joined by one `_` each, starting
 /// with a letter.
@@ -32,6 +33,27 @@ fn is_name(name: &str) -> bool {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
     };
     name.starts_with(|c: char| c.is_ascii_lowercase()) && name.split('_').all(is_word)
+}
+
+/// Every host function's Wasm type is within the arity limits of
+/// `Limits::V1`, so deploy never rejects a module for importing one.
+#[test]
+fn wasm_types_fit_the_arity_limits() {
+    let limits = Limits::V1;
+    for function in HOST_FUNCTIONS {
+        let params = function.wasm_params().len();
+        let results = usize::from(function.result.wasm().is_some());
+        assert!(
+            u32::try_from(params).is_ok_and(|params| params <= limits.type_params),
+            "{}",
+            function.name
+        );
+        assert!(
+            u32::try_from(results).is_ok_and(|results| results <= limits.type_results),
+            "{}",
+            function.name
+        );
+    }
 }
 
 /// The 66 functions of ABI 6.2, group by group, each with its own name.
