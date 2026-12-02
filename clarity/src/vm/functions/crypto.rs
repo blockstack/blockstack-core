@@ -197,6 +197,30 @@ pub fn special_secp256k1_recover(
         .map_err(|_| VmInternalError::Expect("Failed to construct ok".into()))?)
 }
 
+/// Implements `(secp256k1-verify message-hash signature public-key)`.
+///
+/// Returns `true` if `signature` is a valid secp256k1 ECDSA signature of `message-hash` by
+/// the private key matching `public-key`, and `false` otherwise.
+///
+/// Arguments are evaluated in order, and each is checked as soon as it is evaluated:
+/// - `message-hash` (`(buff 32)`): the 32-byte hash that was signed. It is used as is
+///   and not hashed again. Any other length is a runtime type error.
+/// - `signature` (`(buff 65)`): the 64-byte `r || s` signature, optionally followed by a
+///   recovery id byte, which is ignored. More than 65 bytes is a runtime type error.
+///   The type also admits shorter buffers, so a signature is *malformed* when it has
+///   fewer than 64 bytes, or 65 bytes with a recovery id greater than 3. A malformed
+///   signature makes the function return `false`.
+/// - `public-key` (`(buff 33)`): the compressed public key of the signer. If the
+///   signature is not malformed, any length other than 33 bytes is a runtime type error.
+///
+/// High-S signatures and public keys that are not valid curve points return `false`.
+///
+/// For a malformed signature, the evaluation of `public-key` depends on the epoch (see
+/// [`StacksEpochId::evaluates_verify_public_key_on_malformed_signature`](stacks_common::types::StacksEpochId::evaluates_verify_public_key_on_malformed_signature)):
+/// - Before Epoch 4.2, the function returns `false` without evaluating `public-key`.
+/// - From Epoch 4.2, `public-key` is evaluated first (its side effects and early exits
+///   happen as for any other argument), and then the function returns `false`. Its length is
+///   not checked in this case.
 pub fn special_secp256k1_verify(
     args: &[SymbolicExpression],
     exec_state: &mut ExecutionState,
@@ -261,6 +285,31 @@ pub fn special_secp256k1_verify(
     ))
 }
 
+/// Implements `(secp256r1-verify message-hash signature public-key)`.
+///
+/// Returns `true` if `signature` is a valid secp256r1 (P-256) ECDSA signature of
+/// `message-hash` by the private key matching `public-key`, and `false` otherwise.
+///
+/// Arguments are evaluated in order, and each is checked as soon as it is evaluated:
+/// - `message-hash` (`(buff 32)`): a 32-byte hash. Any other length is a runtime type
+///   error. Up to Clarity 4 the signature is checked against the SHA-256 of this value
+///   (double hashing). From Clarity 5 it is checked against this value directly (see
+///   [`ClarityVersion::uses_secp256r1_double_hashing`]).
+/// - `signature` (`(buff 64)`): the 64-byte `r || s` signature. More than 64 bytes is a
+///   runtime type error. The type also admits shorter buffers, so a signature is
+///   *malformed* when it has fewer than 64 bytes. A malformed signature makes the
+///   function return `false`.
+/// - `public-key` (`(buff 33)`): the compressed public key of the signer. If the
+///   signature is not malformed, any length other than 33 bytes is a runtime type error.
+///
+/// Public keys that are not valid curve points return `false`.
+///
+/// For a malformed signature, the evaluation of `public-key` depends on the epoch (see
+/// [`StacksEpochId::evaluates_verify_public_key_on_malformed_signature`](stacks_common::types::StacksEpochId::evaluates_verify_public_key_on_malformed_signature)):
+/// - Before Epoch 4.2, the function returns `false` without evaluating `public-key`.
+/// - From Epoch 4.2, `public-key` is evaluated first (its side effects and early exits
+///   happen as for any other argument), and then the function returns `false`. Its length is
+///   not checked in this case.
 pub fn special_secp256r1_verify(
     args: &[SymbolicExpression],
     exec_state: &mut ExecutionState,
