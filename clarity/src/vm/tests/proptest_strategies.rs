@@ -25,9 +25,12 @@ use stacks_common::deps_common::bitcoin::blockdata::script::Script;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::{
     OutPoint, Transaction, TxIn, TxOut,
 };
+use stacks_common::deps_common::bitcoin::network::serialize::serialize as btc_serialize;
 use stacks_common::deps_common::bitcoin::util::hash::Sha256dHash;
 
-use crate::vm::functions::bitcoin::GET_BITCOIN_TX_OUTPUT_MAX_SCRIPT_LEN;
+use crate::vm::functions::bitcoin::{
+    GET_BITCOIN_TX_OUTPUT_MAX_SCRIPT_LEN, REJECTED_NON_WITNESS_TX_SIZE,
+};
 
 /// Walk a Bitcoin-style merkle proof bottom-up using the canonical tree shape
 /// implied by `tx_count`, forcing the duplicated-padding sibling at every
@@ -80,12 +83,34 @@ pub(crate) fn arb_witness() -> impl Strategy<Value = Vec<Vec<u8>>> {
     ]
 }
 
+/// Tx with 1..=16 outputs and scripts spanning the full 0..=1024-byte
+/// allowed range. Randomized witness exercises both segwit and non-segwit
+/// encodings; `get-bitcoin-tx-output?` returns the canonical
+/// (witness-stripped) txid in both cases.
+///
+/// Excludes the single shape (one output with a 4-byte script) whose
+/// serialization without witness data is `REJECTED_NON_WITNESS_TX_SIZE`
+/// bytes, which `get-bitcoin-tx-output?` rejects from Epoch 4.2, so every
+/// generated tx parses in every epoch.
+pub(crate) fn arb_simple_tx() -> impl Strategy<Value = (Transaction, Vec<(u64, Vec<u8>)>)> {
+    arb_simple_tx_any_size().prop_filter(
+        "non-witness size must not be REJECTED_NON_WITNESS_TX_SIZE",
+        |(tx, _)| non_witness_len(tx) != REJECTED_NON_WITNESS_TX_SIZE,
+    )
+}
+
+/// Length of `tx` serialized without witness data.
+pub(crate) fn non_witness_len(tx: &Transaction) -> usize {
+    let mut stripped = tx.clone();
+    for input in stripped.input.iter_mut() {
+        input.witness.clear();
+    }
+    btc_serialize(&stripped).expect("serialize tx").len()
+}
+
 prop_compose! {
-    /// Tx with 1..=16 outputs and scripts spanning the full 0..=1024-byte
-    /// allowed range. Randomized witness exercises both segwit and
-    /// non-segwit encodings; `get-bitcoin-tx-output?` returns the canonical
-    /// (witness-stripped) txid in both cases.
-    pub(crate) fn arb_simple_tx()(
+    /// [`arb_simple_tx`] without the non-witness size filter.
+    fn arb_simple_tx_any_size()(
         witness in arb_witness(),
         outputs in prop::collection::vec(
             (

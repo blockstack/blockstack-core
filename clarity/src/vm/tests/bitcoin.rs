@@ -23,6 +23,7 @@
 use clarity_types::ClarityName;
 use pinny::tag;
 use proptest::prelude::*;
+use rstest::rstest;
 use stacks_common::deps_common::bitcoin::blockdata::script::Script;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::{
     OutPoint, Transaction, TxIn, TxOut,
@@ -65,6 +66,17 @@ fn execute(snippet: &str) -> Value {
     execute_with_parameters(snippet, TEST_CLARITY, TEST_EPOCH, false)
         .expect("execution should succeed")
         .expect("should return a value")
+}
+
+fn execute_in_epoch(snippet: &str, epoch: StacksEpochId) -> Value {
+    execute_with_parameters(
+        snippet,
+        ClarityVersion::default_for_epoch(epoch),
+        epoch,
+        false,
+    )
+    .expect("execution should succeed")
+    .expect("should return a value")
 }
 
 /// `ceil(log2(n))` for `n >= 2`, 0 for `n <= 1`. Local copy of the helper in
@@ -163,7 +175,10 @@ proptest! {
     ) {
         let bytes = btc_serialize(&tx).expect("serialize tx");
         let expected_txid = tx.txid().0;
-        for (vout, (amount, script)) in outputs.iter().enumerate() {
+        for (epoch, (vout, (amount, script))) in [TEST_EPOCH, StacksEpochId::Epoch42]
+            .into_iter()
+            .flat_map(|epoch| outputs.iter().enumerate().map(move |o| (epoch, o)))
+        {
             let snippet = format!(
                 "(get-bitcoin-tx-output? {tx_bytes} u{vout})",
                 tx_bytes = buff_literal(&bytes),
@@ -187,7 +202,7 @@ proptest! {
             .expect("ok-tuple should construct");
             let expected = Value::okay(Value::Tuple(expected_inner))
                 .expect("response wrapping should succeed");
-            prop_assert_eq!(expected, execute(&snippet));
+            prop_assert_eq!(expected, execute_in_epoch(&snippet, epoch));
         }
     }
 
@@ -347,5 +362,76 @@ proptest! {
             tx_bytes = buff_literal(&bytes),
         );
         prop_assert_eq!(Value::err_uint(3), execute(&snippet));
+    }
+}
+
+/// SegWit marker and flag followed by an empty input list and one output.
+const ZERO_INPUT_SEGWIT_TX: &str = concat!(
+    "0x",
+    "01000000",                                     // version
+    "0001",                                         // marker+flag
+    "00",                                           // n_in
+    "01",                                           // n_out
+    "e803000000000000",                             // amount = 1000
+    "16",                                           // script len = 22
+    "0014aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // P2WPKH
+    "00000000",                                     // locktime
+);
+
+/// 1-input, 1-output non-segwit tx that is 64 bytes long.
+const NON_WITNESS_64_BYTE_TX: &str = concat!(
+    "0x",
+    "01000000",                                                         // version
+    "01",                                                               // n_in
+    "0000000000000000000000000000000000000000000000000000000000000000", // prev txid
+    "00000000",                                                         // prev vout
+    "00",                                                               // scriptSig len
+    "ffffffff",                                                         // sequence
+    "01",                                                               // n_out
+    "e803000000000000",                                                 // amount = 1000
+    "04",                                                               // script len = 4
+    "51515151",                                                         // script
+    "00000000",                                                         // locktime
+);
+
+/// Same as [`NON_WITNESS_64_BYTE_TX`] with a 1-item witness, so only the
+/// serialization without witness data is 64 bytes long.
+const WITNESS_64_BYTE_TX: &str = concat!(
+    "0x",
+    "01000000",                                                         // version
+    "0001",                                                             // marker+flag
+    "01",                                                               // n_in
+    "0000000000000000000000000000000000000000000000000000000000000000", // prev txid
+    "00000000",                                                         // prev vout
+    "00",                                                               // scriptSig len
+    "ffffffff",                                                         // sequence
+    "01",                                                               // n_out
+    "e803000000000000",                                                 // amount = 1000
+    "04",                                                               // script len = 4
+    "51515151",                                                         // script
+    "01",                                                               // 1 witness item
+    "02",                                                               // 2-byte witness
+    "abcd",                                                             // witness
+    "00000000",                                                         // locktime
+);
+
+/// Before Epoch 4.2 these transactions return their output; from Epoch 4.2
+/// they return `(err u1)`.
+#[rstest]
+#[case::zero_inputs(ZERO_INPUT_SEGWIT_TX)]
+#[case::non_witness_64_bytes(NON_WITNESS_64_BYTE_TX)]
+#[case::witness_64_bytes_without_witness(WITNESS_64_BYTE_TX)]
+fn test_get_bitcoin_tx_output_tx_structure_by_epoch(
+    #[case] tx_bytes: &str,
+    #[values(StacksEpochId::Epoch40, StacksEpochId::Epoch41, StacksEpochId::Epoch42)]
+    epoch: StacksEpochId,
+) {
+    let snippet = format!("(get-bitcoin-tx-output? {tx_bytes} u0)");
+    let result = execute_in_epoch(&snippet, epoch);
+    if epoch.checks_bitcoin_tx_structure() {
+        assert_eq!(result, Value::err_uint(1));
+    } else {
+        let amount = execute_in_epoch(&format!("(get amount (unwrap-panic {snippet}))"), epoch);
+        assert_eq!(amount, Value::UInt(1000));
     }
 }
