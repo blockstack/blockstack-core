@@ -142,9 +142,12 @@ pub struct Param {
 /// and those of the storage terms and of `FrameEntries` once. `Read` and
 /// `Write` price an access, whatever the size of its value: finding the entry
 /// in the chain's state and, for a write, the state the chain adds to hold the
-/// entry. `ReadBytes` and `WrittenBytes` price the value's bytes. Reading and
-/// writing have separate prices, so the schedule can price growth of the
-/// chain's state apart from access to it.
+/// entry. `ReadBytes` and `WrittenBytes` price the value's bytes; a storage
+/// key or an NFT identifier is charged only as input, since state is
+/// committed under a fixed-size hash of it, so its length does not change
+/// what is stored (ABI 8.1, 9.2). Reading and writing have separate prices,
+/// so the schedule can price growth of the chain's state apart from access
+/// to it.
 ///
 /// A formula names every `bytes` and `principal` parameter in an `Input`
 /// term and every `buf` in an `Output` term; parameters of a fixed size are

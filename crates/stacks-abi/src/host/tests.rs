@@ -227,4 +227,11 @@ fn storage_charges_separate_reads_and_writes() {
     assert!(set.contains(&WrittenBytes("value")));
     assert!(!set.contains(&ReadBytes("value")));
     assert!(!set.iter().any(|c| matches!(c, Read(_))));
+
+    // A storage key or an NFT identifier is charged only as input (ABI 8.1,
+    // 9.2).
+    for function in &HOST_FUNCTIONS {
+        let per_byte = |c: &_| matches!(c, ReadBytes("key" | "id") | WrittenBytes("key" | "id"));
+        assert!(!function.charges.iter().any(per_byte), "{}", function.name);
+    }
 }
