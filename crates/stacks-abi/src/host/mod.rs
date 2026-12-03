@@ -139,12 +139,12 @@ pub struct Param {
 /// times a quantity. A function is charged the sum of its terms.
 ///
 /// The schedule has the prices of `Base`, `Input` and `Output` per function,
-/// and those of the storage terms once. `Read` and `Write` price an access,
-/// whatever the size of its value: finding the entry in the chain's state
-/// and, for a write, the state the chain adds to hold the entry. `ReadBytes`
-/// and `WrittenBytes` price the value's bytes. Reading and writing have
-/// separate prices, so the schedule can price growth of the chain's state
-/// apart from access to it.
+/// and those of the storage terms and of `FrameEntries` once. `Read` and
+/// `Write` price an access, whatever the size of its value: finding the entry
+/// in the chain's state and, for a write, the state the chain adds to hold the
+/// entry. `ReadBytes` and `WrittenBytes` price the value's bytes. Reading and
+/// writing have separate prices, so the schedule can price growth of the
+/// chain's state apart from access to it.
 ///
 /// A formula names every `bytes` and `principal` parameter in an `Input`
 /// term and every `buf` in an `Output` term; parameters of a fixed size are
@@ -176,6 +176,12 @@ pub enum Charge {
     /// The price per byte written to storage, times the length of the value
     /// written from the named `bytes`. Only next to a `Write`.
     WrittenBytes(&'static str),
+    /// The price per frame entry, times the entries of the frame the
+    /// function closes: its buffered writes, asset-map entries and events,
+    /// counted as they were recorded. Closing a frame merges them into its
+    /// parent or undoes them, and frames a module opens nest without limit,
+    /// so no price paid when an entry is recorded covers its merges.
+    FrameEntries,
 }
 
 /// A host function.

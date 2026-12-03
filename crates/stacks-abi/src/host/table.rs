@@ -416,10 +416,11 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
         group: Frames,
         params: &[p("commit", I32)],
         result: ResultKind::I32,
-        charges: &[Base],
+        charges: &[Base, FrameEntries],
     },
     // Calls and principals.
-    // The callee's instantiation is charged separately (ABI 9.2).
+    // The callee's instantiation is charged separately (ABI 9.2). The frame
+    // `call` closes is the callee's.
     HostFunction {
         name: "call",
         group: Calls,
@@ -438,6 +439,7 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
             Input("fn"),
             Input("args"),
             Output("out"),
+            FrameEntries,
         ],
     },
     HostFunction {

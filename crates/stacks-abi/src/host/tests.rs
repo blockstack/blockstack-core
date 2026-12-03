@@ -151,6 +151,21 @@ fn signatures_are_well_formed() {
     }
 }
 
+/// Closing a frame is charged per entry it holds, whichever function closes
+/// it: `frame_close` its own frame, `call` the callee's.
+#[test]
+fn closing_a_frame_is_charged_per_entry() {
+    for function in &HOST_FUNCTIONS {
+        let closes = matches!(function.name, "frame_close" | "call");
+        assert_eq!(
+            function.charges.contains(&FrameEntries),
+            closes,
+            "{}",
+            function.name
+        );
+    }
+}
+
 /// Every charge formula keeps the rules of [`super::Charge`].
 #[test]
 fn charges_are_well_formed() {
@@ -180,6 +195,8 @@ fn charges_are_well_formed() {
                 Read(count) | Write(count) => count > 0,
                 ReadBytes(param) => reads && kind(param) == Some(ParamKind::Buf),
                 WrittenBytes(param) => writes && kind(param) == Some(ParamKind::Bytes),
+                // The two functions that close a frame.
+                FrameEntries => matches!(name, "frame_close" | "call"),
             };
             assert!(valid, "{name}: {charge:?}");
         }
