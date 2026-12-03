@@ -106,7 +106,9 @@ pub enum ResultKind {
     /// `i32`: an integer, as the function describes.
     I32,
     /// `len`: the number of bytes written to a `buf`, or the negated length
-    /// of the value if the `buf` is too short.
+    /// of the value if the `buf` is too short. Only `call` keeps a result that
+    /// does not fit (ABI 5.3); any other function writes nothing to a short
+    /// `buf`.
     Len,
     /// `len` of a function that also has a "none" result, which it returns as
     /// [`LEN_NONE`].
