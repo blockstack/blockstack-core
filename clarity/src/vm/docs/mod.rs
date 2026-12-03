@@ -437,10 +437,6 @@ In both cases, the value itself is a tuple containing three fields: a `version` 
 a `hash-bytes` value as a `(buff 20)`, and a `name` value as an `(optional (string-ascii 40))`.  The `name`
 field will only be `(some ..)` if the principal is a contract principal.
 
-Starting in Stacks 4.1, if the contract name is longer than 40 characters, this function
-aborts the transaction with a runtime error. Such principals can only have been created
-before Stacks 4.1.
-
 Note: This function is only available starting with Stacks 2.1.",
     example: r#"
 (principal-destruct? 'STB44HYPYAT2BB2QE513NSP81HTMYWBJP02HPGK6) ;; Returns (ok (tuple (hash-bytes 0x164247d6f2b425ac5771423ae6c80c754f7172b0) (name none) (version 0x1a)))
@@ -448,7 +444,10 @@ Note: This function is only available starting with Stacks 2.1.",
 (principal-destruct? 'SP3X6QWWETNBZWGBK6DRGTR1KX50S74D3433WDGJY) ;; Returns (err (tuple (hash-bytes 0xfa6bf38ed557fe417333710d6033e9419391a320) (name none) (version 0x16)))
 (principal-destruct? 'SP3X6QWWETNBZWGBK6DRGTR1KX50S74D3433WDGJY.foo) ;; Returns (err (tuple (hash-bytes 0xfa6bf38ed557fe417333710d6033e9419391a320) (name (some "foo")) (version 0x16)))
 "#,
-    notices: &[],
+    notices: &[DocNotice {
+        level: "info",
+        body: "Beginning in Epoch 4.1, `principal-destruct?` aborts the transaction with a runtime error when given a contract principal whose name is longer than 40 bytes. Such principals can only have been created before Epoch 4.1.",
+    }],
 };
 
 const STRING_TO_INT_API: SimpleFunctionAPI = SimpleFunctionAPI {
@@ -1154,7 +1153,10 @@ nested-binary chain), so it is strictly cheaper than chaining binary calls.
 (concat 0x0102 0x0304) ;; Returns 0x01020304
 (concat 0x01 0x02 0x03 0x04) ;; Returns 0x01020304
 "#,
-    notices: &[],
+    notices: &[DocNotice {
+        level: "info",
+        body: "Beginning in Epoch 4.1, `concat` fails the transaction with a `ValueTooLarge` error when a buffer or string result would be larger than the maximum Clarity value size. Lists already fail this way in earlier epochs.",
+    }],
 };
 
 const APPEND_API: SpecialAPI = SpecialAPI {
@@ -2815,9 +2817,6 @@ buffer into a Clarity value, using the SIP-005 serialization of the
 Clarity value. The type that `from-consensus-buff?` tries to deserialize
 into is provided by the first parameter to the function. If it fails
 to deserialize the type, the method returns `none`.
-
-Starting in Stacks 4.1, a buffer containing a contract principal whose name is
-longer than 40 characters fails to deserialize, and the method returns `none`.
 ",
     example: r#"
 (from-consensus-buff? int 0x0000000000000000000000000000000001) ;; Returns (some 1)
@@ -2829,7 +2828,10 @@ longer than 40 characters fails to deserialize, and the method returns `none`.
 (from-consensus-buff? principal 0x051fa46ff88886c2ef9762d970b4d2c63678835bd39d) ;; Returns (some SZ2J6ZY48GV1EZ5V2V5RB9MP66SW86PYKKQ9H6DPR)
 (from-consensus-buff? { abc: int, def: int } 0x0c00000002036162630000000000000000000000000000000003036465660000000000000000000000000000000004) ;; Returns (some (tuple (abc 3) (def 4)))
 "#,
-    notices: &[],
+    notices: &[DocNotice {
+        level: "info",
+        body: "Beginning in Epoch 4.1, `from-consensus-buff?` returns `none` for a tuple that repeats a field or lacks a declared field, and for a contract principal whose name is longer than 40 bytes.",
+    }],
 };
 
 const REPLACE_AT: SpecialAPI = SpecialAPI {
@@ -2852,7 +2854,10 @@ If the provided index is out of bounds, this function returns `none`.
 (replace-at? (list (list 1) (list 2)) u0 (list 33)) ;; Returns (some ((33) (2)))
 (replace-at? (list 1 2) u3 4) ;; Returns none
 "#,
-    notices: &[],
+    notices: &[DocNotice {
+        level: "info",
+        body: "Beginning in Epoch 4.1, contract analysis rejects a buffer or string element that is empty at analysis time. An element that is empty at runtime fails the transaction, and the transaction is still included in the block.",
+    }],
 };
 
 const CONTRACT_HASH: SimpleFunctionAPI = SimpleFunctionAPI {
@@ -2920,7 +2925,10 @@ error-prone). Returns:
   (try! (stx-transfer? u50 tx-sender 'ST1PQHQKV0RJXZFY1DGX8MNSNYVE3VGZJSRTPGZGM))
 ) ;; Returns (err u128)
 "#,
-    notices: &[],
+    notices: &[DocNotice {
+        level: "info",
+        body: "Beginning in Epoch 4.1, `restrict-assets?` with a `with-all-assets-unsafe` allowance fails before running its body, and the transaction is still included in the block.",
+    }],
 };
 
 const AS_CONTRACT_SAFE: SpecialAPI = SpecialAPI {
