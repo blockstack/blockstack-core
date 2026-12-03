@@ -1,0 +1,4 @@
+Rebuilt the Atlas `attachment_instances` table with `TEXT` columns (Atlas DB schema version 3) so block, contract and transaction identifiers are always stored as text.
+The migration drops any existing attachment instance rows whose identifiers were not stored as text, since those rows cannot be decoded, and logs a warning for each dropped row.
+A DB migration runs on the first start after upgrading and rewrites this table, which is about 500MB on mainnet at the time of writing.
+The migration should take a few seconds on dedicated storage, but could take 20-30 seconds on cloud storage systems.
