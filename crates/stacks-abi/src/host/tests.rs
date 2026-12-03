@@ -15,6 +15,7 @@
 
 use std::collections::HashSet;
 
+use stacks_common::util::hash::Sha256Sum;
 #[cfg(target_family = "wasm")]
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
@@ -234,4 +235,25 @@ fn storage_charges_separate_reads_and_writes() {
         let per_byte = |c: &_| matches!(c, ReadBytes("key" | "id") | WrittenBytes("key" | "id"));
         assert!(!function.charges.iter().any(per_byte), "{}", function.name);
     }
+}
+
+/// The table is pinned, so that no change to it goes unnoticed. Once the ABI
+/// version is frozen, its functions, signatures, and status codes never change
+/// and a new function arrives in a new version (ABI 11). The prices its
+/// charge formulas use belong to the fuel schedule, which may change only at
+/// an epoch (ABI 9.2). From then on, a change to the table is a consensus
+/// change: update the digest only for a change meant to be one. The digest is
+/// over the table's derived `Debug` rendering, so a renamed Rust identifier or
+/// a toolchain change in that format also trips it without being an ABI
+/// change; then just update the digest.
+#[test]
+fn table_is_pinned() {
+    let digest = Sha256Sum::from_data(format!("{HOST_FUNCTIONS:?}").as_bytes());
+    assert_eq!(
+        digest.to_hex(),
+        "260f184a90d51706397efd67c053bcbeb925921feaad759e5b29256f6e8073b3",
+        "HOST_FUNCTIONS changed: once the ABI version is frozen, this is a \
+         consensus change; read the comment on `table_is_pinned` before \
+         updating the digest"
+    );
 }
