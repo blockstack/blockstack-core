@@ -19,7 +19,7 @@ use std::collections::HashSet;
 use wasm_bindgen_test::wasm_bindgen_test as test;
 
 use super::Charge::*;
-use super::{Group, HOST_FUNCTIONS, ParamKind, ResultKind, ValType, host_function};
+use super::{Group, HOST_FUNCTIONS, LEN_NONE, ParamKind, ResultKind, ValType, host_function};
 
 /// Lowercase words of letters and digits joined by one `_` each, starting
 /// with a letter.
@@ -79,6 +79,7 @@ fn wasm_types_follow_the_conventions() {
     for result in [
         ResultKind::I32,
         ResultKind::Len,
+        ResultKind::LenOrNone,
         ResultKind::Status(&[1]),
         ResultKind::Bool,
     ] {
@@ -94,6 +95,39 @@ fn wasm_types_follow_the_conventions() {
     assert_eq!(call.wasm_params(), [I32; 10]);
     assert_eq!(call.result, ResultKind::Len);
     assert_eq!(host_function("abort").unwrap().result.wasm(), None);
+}
+
+/// "None" is distinct from every negated length (ABI 6.1): no value a `len`
+/// function writes is `2^31` bytes long.
+#[test]
+fn len_none_is_no_negated_length() {
+    assert_eq!(i64::from(LEN_NONE), -(1 << 31));
+    assert_eq!(LEN_NONE.checked_neg(), None);
+}
+
+/// The functions with a "none" result are those ABI 6.2 gives one, and each
+/// writes a `buf`, as every `len` function does.
+#[test]
+fn len_functions_write_a_buf() {
+    let mut with_none = Vec::new();
+    for function in HOST_FUNCTIONS {
+        let is_len = matches!(function.result, ResultKind::Len | ResultKind::LenOrNone);
+        let has_buf = function.params.iter().any(|p| p.kind == ParamKind::Buf);
+        assert_eq!(is_len, has_buf, "{}", function.name);
+        if function.result == ResultKind::LenOrNone {
+            with_none.push(function.name);
+        }
+    }
+    assert_eq!(
+        with_none,
+        [
+            "sponsor",
+            "tenure_miner_address",
+            "burn_block_pox_addr",
+            "kv_get",
+            "nft_owner",
+        ]
+    );
 }
 
 /// Parameters have their own valid names and sizes, and status codes

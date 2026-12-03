@@ -75,7 +75,7 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
         name: "sponsor",
         group: Context,
         params: &[p("out", Buf)],
-        result: ResultKind::Len,
+        result: ResultKind::LenOrNone,
         charges: &[Base, Output("out")],
     },
     HostFunction {
@@ -174,7 +174,7 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
         name: "tenure_miner_address",
         group: BlockData,
         params: &[p("height", U128), p("out", Buf)],
-        result: ResultKind::Len,
+        result: ResultKind::LenOrNone,
         charges: &[Base, Output("out")],
     },
     HostFunction {
@@ -223,7 +223,7 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
         name: "burn_block_pox_addr",
         group: BlockData,
         params: &[p("height", U128), p("index", I32), p("out", Buf)],
-        result: ResultKind::Len,
+        result: ResultKind::LenOrNone,
         charges: &[Base, Output("out")],
     },
     HostFunction {
@@ -238,7 +238,7 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
         name: "kv_get",
         group: Storage,
         params: &[p("key", Bytes), p("out", Buf)],
-        result: ResultKind::Len,
+        result: ResultKind::LenOrNone,
         charges: &[Base, Input("key"), Read(1), ReadBytes("out"), Output("out")],
     },
     HostFunction {
@@ -353,7 +353,7 @@ pub const HOST_FUNCTIONS: [HostFunction; 66] = [
         name: "nft_owner",
         group: Assets,
         params: &[p("token", I32), p("id", Bytes), p("out", Buf)],
-        result: ResultKind::Len,
+        result: ResultKind::LenOrNone,
         charges: &[Base, Input("id"), Read(1), Output("out")],
     },
     HostFunction {

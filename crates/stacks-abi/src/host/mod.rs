@@ -29,6 +29,12 @@ pub use table::HOST_FUNCTIONS;
 /// The module every host function is imported from (ABI 3.2).
 pub const IMPORT_MODULE: &str = "stacks-abi-v1";
 
+/// `NONE`: what a `len` function returns for "none", where the function has
+/// such a result (ABI 6.1): one whose result is [`ResultKind::LenOrNone`]. It
+/// is the least `i32`, so it is never the negated length a `len` function
+/// returns for a `buf` that is too short.
+pub const LEN_NONE: i32 = i32::MIN;
+
 /// A group of host functions: a heading of ABI 6.2.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Group {
@@ -99,8 +105,12 @@ pub enum ResultKind {
     None,
     /// `i32`: an integer, as the function describes.
     I32,
-    /// `len`: the number of bytes written to a `buf`.
+    /// `len`: the number of bytes written to a `buf`, or the negated length
+    /// of the value if the `buf` is too short.
     Len,
+    /// `len` of a function that also has a "none" result, which it returns as
+    /// [`LEN_NONE`].
+    LenOrNone,
     /// `status`: `0` for success, otherwise one of these codes, which are
     /// those of the function's type in [`crate::status`].
     Status(&'static [i32]),
