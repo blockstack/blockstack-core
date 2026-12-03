@@ -22,7 +22,7 @@ use crate::chainstate::burn::db::sortdb::SortitionDB;
 use crate::chainstate::nakamoto::NakamotoChainState;
 use crate::chainstate::stacks::db::StacksHeaderInfo;
 use crate::net::api::getstackers::GetStackersErrors;
-use crate::net::api::getstackersblock;
+use crate::net::api::getstackersetcalculationblock;
 use crate::net::api::tests::TestRPC;
 use crate::net::connection::ConnectionOptions;
 use crate::net::http::{Error as HttpError, HttpRequestPreamble, HttpVersion};
@@ -49,21 +49,25 @@ fn test_try_parse_request() {
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::new(127, 0, 0, 1)), 33333);
     let http = StacksHttp::new(addr, &ConnectionOptions::default());
 
-    let mut handler = getstackersblock::GetStackersBlockRequestHandler::default();
-    let mut bad_content_length_preamble = make_preamble("/v3/cycle_calculation_block/12");
+    let mut handler =
+        getstackersetcalculationblock::GetStackerSetCalculationBlockRequestHandler::default();
+    let mut bad_content_length_preamble = make_preamble("/v3/stacker_set_calculation_block/12");
     bad_content_length_preamble.content_length = Some(1);
     let tests = vec![
-        (make_preamble("/v3/cycle_calculation_block/12"), Ok(12)),
         (
-            make_preamble("/v3/cycle_calculation_block/12?tip=latest"),
+            make_preamble("/v3/stacker_set_calculation_block/12"),
             Ok(12),
         ),
         (
-            make_preamble("/v3/cycle_calculation_block/foo"),
+            make_preamble("/v3/stacker_set_calculation_block/12?tip=latest"),
+            Ok(12),
+        ),
+        (
+            make_preamble("/v3/stacker_set_calculation_block/foo"),
             Err(NetError::NotFoundError),
         ),
         (
-            make_preamble("/v3/cycle_calculation_block/12/extra"),
+            make_preamble("/v3/stacker_set_calculation_block/12/extra"),
             Err(NetError::NotFoundError),
         ),
         (
@@ -188,19 +192,19 @@ fn test_try_make_response() {
         .clone();
 
     let requests = vec![
-        StacksHttpRequest::new_getstackersblock(
+        StacksHttpRequest::new_get_stacker_set_calculation_block(
             addr.into(),
             current_cycle,
             TipRequest::UseLatestAnchoredTip,
         ),
         // the reward set of this cycle is not calculated until the next prepare phase
-        StacksHttpRequest::new_getstackersblock(
+        StacksHttpRequest::new_get_stacker_set_calculation_block(
             addr.into(),
             current_cycle + 1,
             TipRequest::UseLatestAnchoredTip,
         ),
         // the answer depends on the requested tip
-        StacksHttpRequest::new_getstackersblock(
+        StacksHttpRequest::new_get_stacker_set_calculation_block(
             addr.into(),
             current_cycle,
             TipRequest::SpecificTip(parent_of_calculation_block),
@@ -211,21 +215,28 @@ fn test_try_make_response() {
             current_cycle - 1,
             TipRequest::UseLatestAnchoredTip,
         ),
-        StacksHttpRequest::new_getstackersblock(
+        StacksHttpRequest::new_get_stacker_set_calculation_block(
             addr.into(),
             current_cycle - 1,
             TipRequest::UseLatestAnchoredTip,
         ),
         // this cycle predates PoX-4, so it has no signer set
-        StacksHttpRequest::new_getstackersblock(addr.into(), 0, TipRequest::UseLatestAnchoredTip),
+        StacksHttpRequest::new_get_stacker_set_calculation_block(
+            addr.into(),
+            0,
+            TipRequest::UseLatestAnchoredTip,
+        ),
     ];
 
     let mut responses = rpc_test.run(requests);
 
-    let response = responses.remove(0).decode_stacker_set_block().unwrap();
+    let response = responses
+        .remove(0)
+        .decode_stacker_set_calculation_block()
+        .unwrap();
     assert_eq!(
         response,
-        getstackersblock::GetStackersBlockResponse {
+        getstackersetcalculationblock::GetStackerSetCalculationBlockResponse {
             reward_cycle: current_cycle,
             block_id: expected_block.index_block_hash(),
             block_hash: expected_block.anchored_header.block_hash(),

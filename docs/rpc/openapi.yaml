@@ -1047,7 +1047,7 @@ paths:
                 type: string
               example: "No such file or directory"
 
-  /v3/cycle_calculation_block/{cycle_number}:
+  /v3/stacker_set_calculation_block/{cycle_number}:
     get:
       summary: Fetch the Nakamoto block which calculated the stacker and signer set for a given cycle.
       tags:

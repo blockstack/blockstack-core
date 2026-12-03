@@ -13,7 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-//! `GET /v3/cycle_calculation_block/{cycle_number}`: metadata of the Stacks block which
+//! `GET /v3/stacker_set_calculation_block/{cycle_number}`: metadata of the Stacks block which
 //! calculated the reward set of a given reward cycle.
 //!
 //! This answers with the block that `GET /v3/stacker_set/{cycle_number}` reads the reward set
@@ -38,7 +38,7 @@ use crate::net::httpcore::{
 use crate::net::{Error as NetError, StacksNodeState, TipRequest};
 
 #[derive(Clone, Default)]
-pub struct GetStackersBlockRequestHandler {
+pub struct GetStackerSetCalculationBlockRequestHandler {
     pub(crate) cycle_number: Option<u64>,
 }
 
@@ -46,7 +46,7 @@ pub struct GetStackersBlockRequestHandler {
 /// block, in the fork of the requested tip, of the prepare phase for the reward cycle: the
 /// tenure-start block of the first tenure in that prepare phase.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct GetStackersBlockResponse {
+pub struct GetStackerSetCalculationBlockResponse {
     /// The reward cycle whose reward set this block calculated
     pub reward_cycle: u64,
     /// The index block hash of the block
@@ -65,7 +65,7 @@ pub struct GetStackersBlockResponse {
     pub burn_block_height: u64,
 }
 
-impl GetStackersBlockResponse {
+impl GetStackerSetCalculationBlockResponse {
     /// Describe `reward_set_block`, the block which calculated the reward set of `reward_cycle`
     pub fn new(reward_cycle: u64, reward_set_block: &StacksHeaderInfo) -> Self {
         Self {
@@ -81,17 +81,17 @@ impl GetStackersBlockResponse {
 }
 
 /// Decode the HTTP request
-impl HttpRequest for GetStackersBlockRequestHandler {
+impl HttpRequest for GetStackerSetCalculationBlockRequestHandler {
     fn verb() -> &'static str {
         "GET"
     }
 
     fn path_regex() -> Regex {
-        Regex::new(r#"^/v3/cycle_calculation_block/(?P<cycle_num>[0-9]{1,10})$"#).unwrap()
+        Regex::new(r#"^/v3/stacker_set_calculation_block/(?P<cycle_num>[0-9]{1,10})$"#).unwrap()
     }
 
     fn metrics_identifier(&self) -> &str {
-        "/v3/cycle_calculation_block/:cycle_num"
+        "/v3/stacker_set_calculation_block/:cycle_num"
     }
 
     /// Try to decode this request.
@@ -125,7 +125,7 @@ impl HttpRequest for GetStackersBlockRequestHandler {
     }
 }
 
-impl RPCRequestHandler for GetStackersBlockRequestHandler {
+impl RPCRequestHandler for GetStackerSetCalculationBlockRequestHandler {
     /// Reset internal state
     fn restart(&mut self) {
         self.cycle_number = None;
@@ -177,7 +177,7 @@ impl RPCRequestHandler for GetStackersBlockRequestHandler {
                             .into(),
                     ));
                 }
-                Ok(GetStackersBlockResponse::new(
+                Ok(GetStackerSetCalculationBlockResponse::new(
                     cycle_number,
                     &reward_set_block,
                 ))
@@ -203,20 +203,20 @@ impl RPCRequestHandler for GetStackersBlockRequestHandler {
     }
 }
 
-impl HttpResponse for GetStackersBlockRequestHandler {
+impl HttpResponse for GetStackerSetCalculationBlockRequestHandler {
     fn try_parse_response(
         &self,
         preamble: &HttpResponsePreamble,
         body: &[u8],
     ) -> Result<HttpResponsePayload, Error> {
-        let response: GetStackersBlockResponse = parse_json(preamble, body)?;
+        let response: GetStackerSetCalculationBlockResponse = parse_json(preamble, body)?;
         HttpResponsePayload::try_from_json(response)
     }
 }
 
 impl StacksHttpRequest {
     /// Make a new request for the block which calculated the reward set of `cycle_num`
-    pub fn new_getstackersblock(
+    pub fn new_get_stacker_set_calculation_block(
         host: PeerHost,
         cycle_num: u64,
         tip_req: TipRequest,
@@ -224,7 +224,7 @@ impl StacksHttpRequest {
         StacksHttpRequest::new_for_peer(
             host,
             "GET".into(),
-            format!("/v3/cycle_calculation_block/{cycle_num}"),
+            format!("/v3/stacker_set_calculation_block/{cycle_num}"),
             HttpRequestContents::new().for_tip(tip_req),
         )
         .expect("FATAL: failed to construct request from infallible data")
@@ -232,10 +232,12 @@ impl StacksHttpRequest {
 }
 
 impl StacksHttpResponse {
-    pub fn decode_stacker_set_block(self) -> Result<GetStackersBlockResponse, NetError> {
+    pub fn decode_stacker_set_calculation_block(
+        self,
+    ) -> Result<GetStackerSetCalculationBlockResponse, NetError> {
         let contents = self.get_http_payload_ok()?;
         let response_json: serde_json::Value = contents.try_into()?;
-        let response: GetStackersBlockResponse = serde_json::from_value(response_json)
+        let response: GetStackerSetCalculationBlockResponse = serde_json::from_value(response_json)
             .map_err(|_e| Error::DecodeError("Failed to decode JSON".to_string()))?;
         Ok(response)
     }
