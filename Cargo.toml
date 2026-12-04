@@ -87,6 +87,7 @@ rstest = { version = "0.29.0", default-features = false }
 rstest_reuse = "0.7.2"
 stdext = "0.3.3"
 tempfile = { version = "3.25.0", default-features = false }
+wasm-bindgen-test = "0.3.80"
 
 # Procedural macro dependencies
 syn = { version = "3.0.9", default-features = false, features = ["full", "extra-traits", "parsing", "printing", "proc-macro"] }
