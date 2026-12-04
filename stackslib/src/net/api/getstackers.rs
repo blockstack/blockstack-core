@@ -21,7 +21,7 @@ use crate::burnchains::Burnchain;
 use crate::chainstate::burn::db::sortdb::SortitionDB;
 use crate::chainstate::coordinator::OnChainRewardSetProvider;
 use crate::chainstate::stacks::boot::{PoxVersions, RewardSet};
-use crate::chainstate::stacks::db::StacksChainState;
+use crate::chainstate::stacks::db::{StacksChainState, StacksHeaderInfo};
 use crate::net::http::{
     parse_json, Error, HttpBadRequest, HttpRequest, HttpRequestContents, HttpRequestPreamble,
     HttpResponse, HttpResponseContents, HttpResponsePayload, HttpResponsePreamble,
@@ -73,6 +73,34 @@ impl std::fmt::Display for GetStackersErrors {
     }
 }
 
+/// Load the reward set for `cycle_number` in the fork identified by `tip`, along with the header
+/// of the Stacks block which calculated it.
+pub fn load_reward_set_and_block(
+    sortdb: &SortitionDB,
+    chainstate: &mut StacksChainState,
+    tip: &StacksBlockId,
+    burnchain: &Burnchain,
+    cycle_number: u64,
+) -> Result<(StacksHeaderInfo, RewardSet), GetStackersErrors> {
+    let cycle_start_height = burnchain.reward_cycle_to_block_height(cycle_number);
+    let pox_contract_name = burnchain
+        .pox_constants
+        .active_pox_contract(cycle_start_height);
+    let pox_version = PoxVersions::lookup_by_name(pox_contract_name)
+        .ok_or("Failed to lookup PoX contract version at tip")?;
+    if pox_version < PoxVersions::Pox4 {
+        return Err(
+            "Active PoX contract version at tip is pre-PoX-4, the signer set is not fetchable"
+                .into(),
+        );
+    }
+
+    let provider = OnChainRewardSetProvider::new();
+    provider
+        .read_reward_set_and_block_nakamoto_of_cycle(cycle_number, chainstate, sortdb, tip, true)
+        .map_err(GetStackersErrors::NotAvailableYet)
+}
+
 impl GetStackersResponse {
     pub fn load(
         sortdb: &SortitionDB,
@@ -81,24 +109,8 @@ impl GetStackersResponse {
         burnchain: &Burnchain,
         cycle_number: u64,
     ) -> Result<Self, GetStackersErrors> {
-        let cycle_start_height = burnchain.reward_cycle_to_block_height(cycle_number);
-        let pox_contract_name = burnchain
-            .pox_constants
-            .active_pox_contract(cycle_start_height);
-        let pox_version = PoxVersions::lookup_by_name(pox_contract_name)
-            .ok_or("Failed to lookup PoX contract version at tip")?;
-        if pox_version < PoxVersions::Pox4 {
-            return Err(
-                "Active PoX contract version at tip is pre-PoX-4, the signer set is not fetchable"
-                    .into(),
-            );
-        }
-
-        let provider = OnChainRewardSetProvider::new();
-        let stacker_set = provider
-            .read_reward_set_nakamoto(chainstate, cycle_number, sortdb, tip, true)
-            .map_err(GetStackersErrors::NotAvailableYet)?;
-
+        let (_reward_set_block, stacker_set) =
+            load_reward_set_and_block(sortdb, chainstate, tip, burnchain, cycle_number)?;
         Ok(Self { stacker_set })
     }
 }

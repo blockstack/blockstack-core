@@ -53,6 +53,7 @@ pub mod getsortition;
 pub mod getstackerdbchunk;
 pub mod getstackerdbmetadata;
 pub mod getstackers;
+pub mod getstackersetcalculationblock;
 pub mod getstxtransfercost;
 pub mod gettenure;
 pub mod gettenureblocks;
@@ -140,6 +141,9 @@ impl RPCRoutesBuilder {
             getstackerdbmetadata::RPCGetStackerDBMetadataRequestHandler::new(),
         );
         self.register_rpc_endpoint(getstackers::GetStackersRequestHandler::default());
+        self.register_rpc_endpoint(
+            getstackersetcalculationblock::GetStackerSetCalculationBlockRequestHandler::default(),
+        );
         self.register_rpc_endpoint(getblockview::GetBlockViewRequestHandler::new());
         self.register_rpc_endpoint(getsortition::GetSortitionHandler::new());
         self.register_rpc_endpoint(gettenure::RPCNakamotoTenureRequestHandler::new());
