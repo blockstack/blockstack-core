@@ -281,6 +281,32 @@ pub(crate) mod tests {
         }
     }
 
+    /// Continually accept requests and answer each with the body of the first route whose path
+    /// the request contains, or a 404. Exits when exit flag is true
+    pub fn write_routed_responses_nonblocking(
+        mock_server: &TcpListener,
+        routes: &[(&str, String)],
+        exit: Arc<AtomicBool>,
+    ) {
+        mock_server.set_nonblocking(true).unwrap();
+        while !exit.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = mock_server.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut request_bytes = [0u8; 1024];
+            let n = stream.read(&mut request_bytes).unwrap();
+            let request = String::from_utf8_lossy(&request_bytes[..n]);
+            let response = routes
+                .iter()
+                .find(|(path, _)| request.contains(path))
+                .map(|(_, response)| response.as_str())
+                .unwrap_or("HTTP/1.1 404 Not Found\n\n");
+            stream.write_all(response.as_bytes()).unwrap();
+        }
+    }
+
     pub fn generate_random_consensus_hash() -> ConsensusHash {
         let rng = rand::thread_rng();
         let bytes: Vec<u8> = rng.sample_iter::<u8, _>(Standard).take(20).collect();
