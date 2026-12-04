@@ -635,6 +635,62 @@ fn interface_lists_must_ascend() {
     }
 }
 
+/// No function may be named `init` or `memory`, and a built interface gets
+/// the reason that decoding its lists gives; tokens and events may take
+/// these names.
+#[test]
+fn interface_reserved_function_names() {
+    use FunctionKind::{Public, ReadOnly};
+    for (functions, reason) in [
+        (vec![("init", Public)], Some(InterfaceError::ReservedName)),
+        (
+            vec![("memory", ReadOnly)],
+            Some(InterfaceError::ReservedName),
+        ),
+        (
+            vec![("init", Public), ("init", Public)],
+            Some(InterfaceError::ReservedName),
+        ),
+        (
+            vec![("init", Public), ("a", Public)],
+            Some(InterfaceError::ReservedName),
+        ),
+        (
+            vec![("z", Public), ("init", Public)],
+            Some(InterfaceError::Unsorted),
+        ),
+        (vec![("Init", Public), ("MEMORY", ReadOnly)], None),
+        (vec![("init-supply", Public)], None),
+    ] {
+        let functions: Vec<Function> = functions
+            .into_iter()
+            .map(|(name, kind)| function(name, kind))
+            .collect();
+        let built = Interface::new(ABI_VERSION, functions.clone(), vec![], vec![], vec![]);
+        assert_eq!(built.as_ref().err().copied(), reason, "{functions:?}");
+        // The same lists, encoded by hand since no interface holds them.
+        let mut bytes = vec![0, 0, 0, 1];
+        bytes.extend((functions.len() as u32).to_be_bytes());
+        for function in &functions {
+            bytes.push(function.name.as_bytes().len() as u8);
+            bytes.extend(function.name.as_bytes());
+            bytes.push(function.kind.byte());
+        }
+        bytes.extend([0; 12]);
+        assert_eq!(Interface::decode(&bytes), built, "{functions:?}");
+    }
+    let reserved = names(["init", "memory"]);
+    let interface = Interface::new(
+        ABI_VERSION,
+        vec![],
+        reserved.clone(),
+        reserved.clone(),
+        reserved.clone(),
+    )
+    .unwrap();
+    assert_eq!(Interface::decode(&interface.encode()), Ok(interface));
+}
+
 /// An interface has exactly one encoding: every generated interface decodes
 /// from its encoding, and whatever bytes decode are the encoding of what
 /// they decode to.

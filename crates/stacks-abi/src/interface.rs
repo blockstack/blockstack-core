@@ -72,9 +72,14 @@ pub struct Function {
 ///
 /// Decoding reads the bytes front to back and stops at the first field that
 /// is missing or invalid, so every invalid input has exactly one reason. A
-/// name length over the limit is rejected before the name's bytes are read,
-/// a name's place in its list is judged before the field after it, and bytes
-/// that follow the encoding are judged last.
+/// name length over the limit is rejected before the name's bytes are read.
+/// A name is judged in this order, all before the field after it: whether it
+/// is a valid name ([`InterfaceError::BadName`]), its place in its list
+/// ([`InterfaceError::Unsorted`], [`InterfaceError::Duplicate`]), then, for a
+/// function, whether it is reserved ([`InterfaceError::ReservedName`]). So a
+/// reserved name that sorts before the name it follows is `Unsorted`, and a
+/// reserved name listed twice is `ReservedName`, since the first of the two
+/// is rejected before the second is read. Bytes that follow the encoding are judged last.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum InterfaceError {
     /// The bytes end before the encoding does.
@@ -85,6 +90,10 @@ pub enum InterfaceError {
     Unsorted,
     /// A name equals the one it follows in its list.
     Duplicate,
+    /// A function is named `init` or `memory`, the exports ABI 3.3 reserves.
+    /// Names are compared byte for byte, and the rule is for functions only:
+    /// tokens and events are not exports, so they may take these names.
+    ReservedName,
     /// A function's kind byte is neither `0` nor `1`.
     BadKind,
     /// Bytes follow the encoding.
@@ -93,7 +102,7 @@ pub enum InterfaceError {
 
 impl InterfaceError {
     /// Every reason.
-    pub const ALL: [InterfaceError; 9] = [
+    pub const ALL: [InterfaceError; 10] = [
         InterfaceError::Truncated,
         InterfaceError::BadName(NameError::Empty),
         InterfaceError::BadName(NameError::TooLong),
@@ -101,6 +110,7 @@ impl InterfaceError {
         InterfaceError::BadName(NameError::BadStart),
         InterfaceError::Unsorted,
         InterfaceError::Duplicate,
+        InterfaceError::ReservedName,
         InterfaceError::BadKind,
         InterfaceError::TrailingBytes,
     ];
@@ -115,6 +125,7 @@ impl InterfaceError {
             InterfaceError::BadName(NameError::BadStart) => "name-bad-start",
             InterfaceError::Unsorted => "unsorted",
             InterfaceError::Duplicate => "duplicate",
+            InterfaceError::ReservedName => "reserved-name",
             InterfaceError::BadKind => "bad-kind",
             InterfaceError::TrailingBytes => "trailing-bytes",
         }
@@ -149,6 +160,18 @@ fn check_order(previous: Option<&Name>, name: &Name) -> Result<(), InterfaceErro
     }
 }
 
+/// The exports a module has besides its functions (ABI 3.3): no function
+/// may take their names.
+const RESERVED_FUNCTION_NAMES: [&[u8]; 2] = [b"init", b"memory"];
+
+/// Checks that a function may be named `name`.
+fn check_function_name(name: &Name) -> Result<(), InterfaceError> {
+    if RESERVED_FUNCTION_NAMES.contains(&name.as_bytes()) {
+        return Err(InterfaceError::ReservedName);
+    }
+    Ok(())
+}
+
 fn check_list<'a>(names: impl Iterator<Item = &'a Name>) -> Result<(), InterfaceError> {
     let mut previous = None;
     for name in names {
@@ -161,7 +184,10 @@ fn check_list<'a>(names: impl Iterator<Item = &'a Name>) -> Result<(), Interface
 impl Interface {
     /// An interface of the given lists. Fails with
     /// [`InterfaceError::Unsorted`] or [`InterfaceError::Duplicate`] unless
-    /// each list is in strictly ascending order of name.
+    /// each list is in strictly ascending order of name, and with
+    /// [`InterfaceError::ReservedName`] if a function has a reserved name.
+    /// The first name that breaks a rule decides, as in
+    /// [`Interface::decode`].
     ///
     /// Any `abi_version` is accepted, as it is by [`Interface::decode`]:
     /// whether a module's version is one the chain runs is a separate rule,
@@ -173,7 +199,12 @@ impl Interface {
         nfts: Vec<Name>,
         events: Vec<Name>,
     ) -> Result<Interface, InterfaceError> {
-        check_list(functions.iter().map(|function| &function.name))?;
+        let mut previous = None;
+        for Function { name, .. } in &functions {
+            check_order(previous, name)?;
+            check_function_name(name)?;
+            previous = Some(name);
+        }
         for list in [&fts, &nfts, &events] {
             check_list(list.iter())?;
         }
@@ -220,6 +251,7 @@ impl Interface {
         let mut functions: Vec<Function> = Vec::new();
         for _ in 0..reader.u32()? {
             let name = reader.name(functions.last().map(|function| &function.name))?;
+            check_function_name(&name)?;
             let kind = FunctionKind::from_byte(reader.u8()?).ok_or(InterfaceError::BadKind)?;
             functions.push(Function { name, kind });
         }
