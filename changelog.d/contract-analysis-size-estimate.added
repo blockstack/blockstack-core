@@ -1,1 +1,1 @@
-Added accounting for the serialized size of contract analysis.
+Added an upper-bound estimator for the serialized size of a contract analysis.

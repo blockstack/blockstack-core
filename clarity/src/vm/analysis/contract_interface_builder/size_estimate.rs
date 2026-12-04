@@ -372,4 +372,96 @@ mod tests {
              (define-read-only (get-outer) outer)",
         );
     }
+
+    /// A valid name of the maximum length (`MAX_STRING_LEN`), starting with `tag`.
+    fn long_name(tag: &str) -> String {
+        let name = format!("{tag}{}", "x".repeat(128 - tag.len()));
+        assert_eq!(ClarityName::try_from(name.clone()).unwrap().len(), 128);
+        name
+    }
+
+    #[test]
+    fn bounds_maximum_length_names() {
+        let var = long_name("var");
+        let cst = long_name("cst");
+        let map = long_name("map");
+        let ft = long_name("ft");
+        let nft = long_name("nft");
+        let field1 = long_name("fielda");
+        let field2 = long_name("fieldb");
+        let tr = long_name("trait");
+        let tr_fn = long_name("traitfn");
+        let private = long_name("private");
+        let public = long_name("public");
+        let read_only = long_name("readonly");
+        let arg1 = long_name("arga");
+        let arg2 = long_name("argb");
+        let tuple = format!("{{ {field1}: uint, {field2}: (optional int) }}");
+        assert_bounds(&format!(
+            "(define-data-var {var} {tuple} {{ {field1}: u1, {field2}: none }})
+             (define-constant {cst} {{ {field1}: u1, {field2}: (some 1) }})
+             (define-map {map} {tuple} {tuple})
+             (define-fungible-token {ft})
+             (define-non-fungible-token {nft} {tuple})
+             (define-trait {tr} (({tr_fn} ({tuple} principal) (response {tuple} uint))))
+             (define-private ({private} ({arg1} {tuple}) ({arg2} principal)) {arg1})
+             (define-public ({public} ({arg1} {tuple}) ({arg2} principal)) (ok {arg1}))
+             (define-read-only ({read_only} ({arg1} {tuple}) ({arg2} principal)) {arg1})"
+        ));
+    }
+
+    #[test]
+    fn bounds_wide_tuples() {
+        let fields: Vec<String> = (0..100).map(|i| long_name(&format!("f{i}"))).collect();
+        let tuple = fields
+            .iter()
+            .map(|f| format!("{f}: (optional (string-ascii 128))"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        assert_bounds(&format!(
+            "(define-map wide {{ {tuple} }} {{ {tuple} }})
+             (define-read-only (get-wide (k {{ {tuple} }})) (map-get? wide k))"
+        ));
+    }
+
+    /// `levels` tuples nested inside each other, each with two maximum-length fields.
+    fn nested_tuple(levels: usize) -> String {
+        let (a, b) = (long_name("outer"), long_name("inner"));
+        (0..levels).fold("bool".to_string(), |inner, _| {
+            format!("{{ {a}: {inner}, {b}: (optional uint) }}")
+        })
+    }
+
+    /// `levels` alternating list / optional / response / tuple wrappers.
+    fn nested_mixed(levels: usize) -> String {
+        let field = long_name("field");
+        (0..levels).fold("int".to_string(), |inner, i| match i % 4 {
+            0 => format!("(list 2 {inner})"),
+            1 => format!("(optional {inner})"),
+            2 => format!("(response {inner} {inner})"),
+            _ => format!("{{ {field}: {inner} }}"),
+        })
+    }
+
+    fn type_checks(src: &str) -> bool {
+        mem_type_check(src, ClarityVersion::latest(), StacksEpochId::latest()).is_ok()
+    }
+
+    #[test]
+    fn bounds_maximum_depth_tuples() {
+        let contract = |ty: String| format!("(define-read-only (deep (x {ty})) x)");
+        // The deepest tuple nesting that type-checks: one more level is rejected.
+        let max_levels = 30;
+        assert!(!type_checks(&contract(nested_tuple(max_levels + 1))));
+        assert_bounds(&contract(nested_tuple(max_levels)));
+    }
+
+    #[test]
+    fn bounds_maximum_depth_mixed() {
+        let contract = |ty: String| format!("(define-read-only (deep (x {ty})) x)");
+        // The deepest mixed nesting that type-checks: one more level is rejected.
+        let max_levels = 31;
+        assert!(!type_checks(&contract(nested_mixed(max_levels + 1))));
+        assert_bounds(&contract(nested_mixed(max_levels)));
+    }
 }
