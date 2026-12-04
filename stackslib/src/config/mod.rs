@@ -702,6 +702,8 @@ impl Config {
                 Ok(StacksEpochId::Epoch40)
             } else if epoch_name == EPOCH_CONFIG_4_1_0 {
                 Ok(StacksEpochId::Epoch41)
+            } else if epoch_name == EPOCH_CONFIG_4_2_0 {
+                Ok(StacksEpochId::Epoch42)
             } else {
                 Err(format!("Unknown epoch name specified: {epoch_name}"))
             }?;
@@ -1740,6 +1742,7 @@ pub const EPOCH_CONFIG_3_3_0: &str = "3.3";
 pub const EPOCH_CONFIG_3_4_0: &str = "3.4";
 pub const EPOCH_CONFIG_4_0_0: &str = "4.0";
 pub const EPOCH_CONFIG_4_1_0: &str = "4.1";
+pub const EPOCH_CONFIG_4_2_0: &str = "4.2";
 
 #[derive(Clone, Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
@@ -4731,9 +4734,6 @@ pub struct EventObserverConfigFile {
     /// any of the valid formats below will cause the node to panic on startup when
     /// parsing the configuration.
     ///
-    /// All observers, regardless of their `events_keys` configuration, implicitly
-    /// receive payloads on the `/attachments/new` endpoint.
-    ///
     /// Valid Event Keys:
     /// - `"*"`: Subscribes to a broad set of common events.
     ///   - Events delivered to:
@@ -4743,6 +4743,7 @@ pub struct EventObserverConfigFile {
     ///     - `/new_mempool_tx`: For new mempool transactions.
     ///     - `/drop_mempool_tx`: For dropped mempool transactions.
     ///     - `/new_burn_block`: For new burnchain blocks.
+    ///     - `/attachments/new`: For new AtlasDB attachments.
     ///   - Note: This key does NOT by itself subscribe to `/stackerdb_chunks` or `/proposal_response`.
     ///
     /// - `"stx"`: Subscribes to STX token operation events (transfer, mint, burn, lock).
@@ -4771,6 +4772,9 @@ pub struct EventObserverConfigFile {
     ///
     /// - `"block_proposal"`: Subscribes to block proposal response events (for Nakamoto consensus).
     ///   - Events delivered to: `/proposal_response`.
+    ///
+    /// - `"attachments"`: Subscribes to new AtlasDB attachment events.
+    ///   - Events delivered to: `/attachments/new`.
     ///
     /// - Smart Contract Event: Subscribes to a specific smart contract event.
     ///   - Format: `"{deployer_address}.{contract_name}::{event_name}"`
@@ -4864,6 +4868,7 @@ pub enum EventKeyType {
     MinedMicroblocks,
     StackerDBChunks,
     BlockProposal,
+    Attachments,
 }
 
 impl EventKeyType {
@@ -4894,6 +4899,10 @@ impl EventKeyType {
 
         if raw_key == "block_proposal" {
             return Some(EventKeyType::BlockProposal);
+        }
+
+        if raw_key == "attachments" {
+            return Some(EventKeyType::Attachments);
         }
 
         let comps: Vec<_> = raw_key.split("::").collect();
@@ -5079,6 +5088,10 @@ mod tests {
         );
         assert_eq!(
             epochs.get(StacksEpochId::Epoch41).unwrap().start_height,
+            STACKS_EPOCH_MAX
+        );
+        assert_eq!(
+            epochs.get(StacksEpochId::Epoch42).unwrap().start_height,
             STACKS_EPOCH_MAX
         );
         assert_eq!(burnchain.first_block_hash.to_hex(), signet::GENESIS_HASH);
@@ -6113,6 +6126,15 @@ mod tests {
         )
         .expect("config with explicit burnchain.mode should parse");
         assert_eq!(config.burnchain.mode, "krypton");
+    }
+
+    /// `"attachments"` parses to its own event key.
+    #[test]
+    fn test_attachments_event_key() {
+        assert_eq!(
+            EventKeyType::from_string("attachments"),
+            Some(EventKeyType::Attachments)
+        );
     }
 
     /// Modes without a run loop fail config validation instead of panicking in

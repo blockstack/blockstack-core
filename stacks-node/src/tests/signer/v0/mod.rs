@@ -117,6 +117,7 @@ use crate::tests::signer::SpawnedSignerTrait;
 use crate::tests::{self, gen_random_port};
 use crate::{nakamoto_node, BitcoinRegtestController, Config, Keychain};
 
+pub mod block_pushed_upload_failure;
 pub mod capitulate_parent_tenure_view;
 pub mod epoch_4_0_multi_miner_distribution;
 pub mod epoch_4_0_reorg;

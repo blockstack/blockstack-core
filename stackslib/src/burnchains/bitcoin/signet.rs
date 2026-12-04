@@ -70,7 +70,7 @@ pub fn genesis() -> Block {
 pub fn default_epochs() -> EpochList {
     let mut epochs = (*STACKS_EPOCHS_REGTEST).clone();
     // Leave time for coinbase maturity, legacy mining, and PoX-4 registration.
-    // Epoch 4.0 starts outside the prepare phase; Epoch 4.1 remains inactive.
+    // Epoch 4.0 starts outside the prepare phase; Epoch 4.1 and later remain inactive.
     let starts = [
         0,
         0,
@@ -86,6 +86,7 @@ pub fn default_epochs() -> EpochList {
         252,
         253,
         262,
+        STACKS_EPOCH_MAX,
         STACKS_EPOCH_MAX,
     ];
     assert_eq!(

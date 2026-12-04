@@ -28,7 +28,7 @@ exclude = ["contrib/tools/config-docs-generator"]
 [workspace.package]
 # Update this value when a new release is created. The node and signer are
 # released together and share this version.
-version = "4.0.7"
+version = "4.1.0"
 
 [workspace.dependencies]
 # Local dependencies
@@ -36,6 +36,8 @@ stacks-profiler = { path = "stacks-profiler" }
 stacks-profiler-macros = { path = "stacks-profiler-macros" }
 
 # Dependencies we want to keep the same between workspace members
+chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+clap = { version = "4.6.7", features = ["derive"] }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
 lazy_static = "1.4.0"
@@ -46,6 +48,7 @@ prometheus = { version = "0.14.0", default-features = false }
 rand_core = "0.6.4"
 rand = "0.8"
 rand_chacha = "0.3.1"
+regex = { version = "1.13.1", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
 serde = "1.0.229"
 serde_derive = "1.0.229"
@@ -60,6 +63,7 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 url = "2.5.9"
 variant_count = "1.1"
+winapi = "0.3.9"
 
 # Other dependencies
 assert-json-diff = "2.0.2"
