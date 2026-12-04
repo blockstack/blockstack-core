@@ -43,7 +43,7 @@ libstackerdb = { path = "../libstackerdb" }
 siphasher = "0.3.7"
 rusqlite = { workspace = true }
 time = "0.3.41"
-toml = { workspace = true, features = ["display"] }
+toml = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]
 winapi = { version = "0.3", features = ["consoleapi", "handleapi", "synchapi", "winbase"] }

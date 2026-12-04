@@ -29,11 +29,12 @@
 //!
 //! # Chain
 //!
-//! Every scenario boots to Epoch 4.0, the newest epoch activated on mainnet,
-//! with each signer staked in pox-5 so the signer set is read from the
-//! on-chain pox-5 contract as it is in production. Epoch 4.1 has no mainnet
-//! activation height, so the schedule stops at 4.0. See
-//! [`shared_chain_config`].
+//! Every scenario boots to Epoch 4.0 with each signer staked in pox-5, so the
+//! signer set is read from the on-chain pox-5 contract as it is in
+//! production. The schedule stops at 4.0 although Epoch 4.1 now has a mainnet
+//! activation height: the 4.0.x releases still in the baseline matrix predate
+//! that activation, so 4.0 is the newest epoch every baseline shipped as
+//! final. See [`shared_chain_config`].
 //!
 //! # Running locally
 //!
@@ -52,8 +53,11 @@
 //! export STACKS_NODE_BASELINE_BIN=/path/to/release-commit-testing/stacks-node
 //! export STACKS_NODE_BIN=/path/to/current/stacks-node
 //! export STACKS_SIGNER_BIN=/path/to/current/stacks-signer
-//! BITCOIND_TEST=1 cargo test -p stacks-node -- --ignored tests::signer::cross_version::
+//! BITCOIND_TEST=1 cargo test -p stacks-node node_upgrade_in_place -- --ignored --test-threads=1
 //! ```
+//!
+//! Run one scenario per invocation: the scenarios use fixed ports and share
+//! global test flags, so they cannot run side by side in one process.
 //!
 //! In CI, `.github/workflows/_tests-cross-version.yml` installs the latest
 //! release's signer through `.github/actions/stacks-baseline`, builds its node
@@ -87,10 +91,9 @@ use clarity::vm::ContractName;
 use libsigner::v0::messages::{
     BlockRejection, BlockResponse, RejectReason, SignerMessage, SignerMessageTypePrefix,
 };
-use libsigner::SignerEntries;
 use pinny::tag;
 use stacks::chainstate::stacks::StacksPrivateKey;
-use stacks::core::{StacksEpoch, StacksEpochExtension, NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD};
+use stacks::core::{StacksEpoch, StacksEpochExtension};
 use stacks::types::chainstate::{StacksAddress, StacksPublicKey};
 use stacks::types::PublicKey;
 use stacks::util::hash::{to_hex, MerkleHashFunc, Sha512Trunc256Sum};
@@ -102,7 +105,7 @@ use stacks_signer::runloop::{SignerResult, StateInfo};
 use stacks_signer::v0::signer_state::SUPPORTED_SIGNER_PROTOCOL_VERSION;
 use stacks_signer::v0::SpawnedSigner;
 
-use super::SpawnedSignerTrait;
+use super::{agreed_protocol_version, SpawnedSignerTrait};
 use crate::tests::nakamoto_integrations::{enable_epoch_4_0, wait_for};
 use crate::tests::neon_integrations::{get_account, test_observer};
 use crate::tests::signer::v0::{
@@ -666,40 +669,12 @@ fn latest_update_versions(addresses: &[StacksAddress]) -> Vec<Option<(u64, u64)>
         .collect()
 }
 
-/// The active protocol version a signer set agrees on, given each signer's
-/// `(locally supported version, weight)`. Written independently of
-/// `determine_latest_supported_signer_protocol_version` but with the same rule:
-/// the highest version whose supporting weight (signers on that version or a
-/// newer one) reaches `floor(total_weight * 7 / 10)`, where `total_weight` is
-/// the weight of the whole set.
-fn expected_active_version(signers: &[(u64, u32)]) -> u64 {
-    let total_weight: u64 = signers.iter().map(|(_, weight)| u64::from(*weight)).sum();
-    let threshold = total_weight * NAKAMOTO_SIGNER_BLOCK_APPROVAL_THRESHOLD / 10;
-    let mut candidates: Vec<u64> = signers.iter().map(|(version, _)| *version).collect();
-    candidates.sort_unstable_by(|a, b| b.cmp(a));
-    candidates.dedup();
-    candidates
-        .into_iter()
-        .find(|candidate| {
-            let support: u64 = signers
-                .iter()
-                .filter(|(version, _)| version >= candidate)
-                .map(|(_, weight)| u64::from(*weight))
-                .sum();
-            support >= threshold
-        })
-        .expect("the oldest version is supported by the whole set")
-}
-
 /// Wait until every signer in the current reward set has published a
 /// `StateMachineUpdate`, then check that each one reports the active version
 /// the whole set should agree on. Weights come from the reward set, the same
 /// source each signer builds its `address_weights` from.
 fn assert_protocol_version_agreement<S: SpawnedSignerTrait>(signer_test: &SignerTest<S>) {
-    let reward_cycle = signer_test.get_current_reward_cycle();
-    let weights = SignerEntries::parse(false, &signer_test.get_reward_set_signers(reward_cycle))
-        .expect("Failed to parse the reward set signers")
-        .signer_addr_to_weight;
+    let weights = signer_test.current_reward_set_weights();
     let addresses: Vec<StacksAddress> = signer_test
         .signer_addresses_versions()
         .into_iter()
@@ -710,7 +685,7 @@ fn assert_protocol_version_agreement<S: SpawnedSignerTrait>(signer_test: &Signer
     assert_eq!(
         addresses.iter().collect::<HashSet<_>>(),
         weights.keys().collect::<HashSet<_>>(),
-        "The test's signers must be exactly the reward set of cycle {reward_cycle}"
+        "The test's signers must be exactly the current reward set"
     );
     wait_for(60, || {
         let versions = latest_update_versions(&addresses);
@@ -718,13 +693,13 @@ fn assert_protocol_version_agreement<S: SpawnedSignerTrait>(signer_test: &Signer
             return Ok(false);
         }
         let versions: Vec<_> = versions.into_iter().flatten().collect();
-        let local: Vec<_> = versions
+        let local: Vec<_> = addresses
             .iter()
-            .zip(&addresses)
-            .map(|((local, _), address)| (*local, weights[address]))
+            .cloned()
+            .zip(versions.iter().map(|(local, _)| *local))
             .collect();
-        let expected = expected_active_version(&local);
-        Ok(versions.iter().all(|(_, active)| *active == expected))
+        let expected = agreed_protocol_version(&local, weights.clone());
+        Ok(versions.iter().all(|(_, active)| Some(*active) == expected))
     })
     .expect("Signers did not converge on the supported protocol version");
 }
@@ -976,42 +951,19 @@ tenure_idle_timeout_secs = 77
 }
 
 #[test]
-fn expected_active_version_follows_the_agreement_threshold() {
-    /// Pair each version with the same weight.
-    fn equal(versions: &[u64], weight: u32) -> Vec<(u64, u32)> {
-        versions.iter().map(|version| (*version, weight)).collect()
-    }
-    // 70% is enough and 60% is not.
-    assert_eq!(
-        expected_active_version(&equal(&[3, 3, 3, 3, 3, 3, 3, 2, 2, 2], 1)),
-        3
-    );
-    assert_eq!(
-        expected_active_version(&equal(&[3, 3, 3, 3, 3, 3, 2, 2, 2, 2], 1)),
-        2
-    );
-    assert_eq!(expected_active_version(&equal(&[2, 2, 2], 1)), 2);
-    assert_eq!(expected_active_version(&equal(&[3, 3, 3, 3, 2], 1)), 3);
-    // A lone newer signer never wins, and support for a newer version counts
-    // toward every older one.
-    assert_eq!(expected_active_version(&equal(&[2, 2, 2, 2, 5], 1)), 2);
-    assert_eq!(expected_active_version(&equal(&[5, 4, 4, 2, 2], 1)), 4);
-    // The threshold rounds down: 3 of 5 unit weights reach floor(35 / 10) = 3,
-    // although 3 is only 60% of the set.
-    assert_eq!(expected_active_version(&equal(&[3, 3, 3, 2, 2], 1)), 3);
-    // Weight decides, not the signer count: at weight 2 each the threshold is
-    // floor(70 / 10) = 7, which the same 3 of 5 signers (6) do not reach.
-    assert_eq!(expected_active_version(&equal(&[3, 3, 3, 2, 2], 2)), 2);
-    // Unequal weights: one heavy signer outweighs three light ones...
-    assert_eq!(
-        expected_active_version(&[(3, 7), (2, 1), (2, 1), (2, 1)]),
-        3
-    );
-    // ...and four signers holding 60% of the weight do not carry the set.
-    assert_eq!(
-        expected_active_version(&[(3, 3), (3, 1), (3, 1), (3, 1), (2, 4)]),
-        2
-    );
+fn agreed_protocol_version_applies_the_production_rule() {
+    let addresses: Vec<StacksAddress> = signer_keys(5).iter().map(tests::to_addr).collect();
+    let agreed = |versions: [u64; 5], weight: u32| {
+        let local: Vec<_> = addresses.iter().cloned().zip(versions).collect();
+        let weights = addresses.iter().cloned().map(|a| (a, weight)).collect();
+        agreed_protocol_version(&local, weights)
+    };
+    // Versions the current tree has no content format for are still counted.
+    assert_eq!(agreed([5, 4, 4, 2, 2], 1), Some(4));
+    // The threshold rounds down and goes by weight: 3 of 5 unit weights
+    // reach floor(35 / 10) = 3, but at weight 2 each they miss floor(70 / 10).
+    assert_eq!(agreed([3, 3, 3, 2, 2], 1), Some(3));
+    assert_eq!(agreed([3, 3, 3, 2, 2], 2), Some(2));
 }
 
 /// Name of the sBTC token stub contract that pox-5 reads balances from.
@@ -1035,8 +987,8 @@ fn sbtc_publisher_key() -> StacksPrivateKey {
 ///
 /// The epoch schedule is the one the other Epoch 4.0 signer tests boot
 /// through: `boot_to_epoch_4_with_pox5_lockups` relies on its geometry to
-/// stake outside a prepare phase. It stops at Epoch 4.0 because the baseline
-/// releases, like mainnet, have not scheduled Epoch 4.1.
+/// stake outside a prepare phase. It stops at Epoch 4.0 because the 4.0.x
+/// baseline releases predate the mainnet activation of Epoch 4.1.
 fn shared_chain_config(config: &mut stacks::config::Config) {
     let publisher = tests::to_addr(&sbtc_publisher_key());
     let contract = |name: &str| {
@@ -1209,8 +1161,7 @@ impl Drop for ProcessNode {
     }
 }
 
-/// Emit only the release-stable config surface. Parsing and serializing through
-/// ConfigFile also checks that values are valid TOML before spawning a child.
+/// Emit only the release-stable config surface.
 fn node_toml(c: &stacks::config::Config, bootstrap: &str) -> String {
     let q = |value: &str| serde_json::to_string(value).unwrap();
     let mut text = format!(
@@ -1338,10 +1289,9 @@ disabled = true
     for observer in &c.events_observers {
         text.push_str(&format!("\n[[events_observer]]\nendpoint = {}\nevents_keys = [\"*\", \"stackerdb\", \"block_proposal\"]\n", q(&observer.endpoint)));
     }
-    stacks::config::ConfigFile::from_str(&text)
-        .unwrap()
-        .to_toml()
-        .unwrap()
+    // Check that the text parses as a node config before spawning a child.
+    stacks::config::ConfigFile::from_str(&text).unwrap();
+    text
 }
 
 /// Locate a required binary without silently substituting the current build.

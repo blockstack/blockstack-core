@@ -29,9 +29,10 @@ use clarity::boot_util::boot_code_id;
 use clarity::vm::types::PrincipalData;
 use clarity::vm::Value;
 use libsigner::v0::messages::{
-    BlockAccepted, BlockResponse, MessageSlotID, PeerInfo, SignerMessage,
+    BlockAccepted, BlockResponse, MessageSlotID, PeerInfo, SignerMessage, StateMachineUpdate,
+    StateMachineUpdateContent, StateMachineUpdateMinerState,
 };
-use libsigner::v0::signer_state::MinerState;
+use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState};
 use libsigner::{BlockProposal, SignerEntries, SignerEventTrait};
 use serde::{Deserialize, Serialize};
 use stacks::chainstate::coordinator::comm::CoordinatorChannels;
@@ -46,7 +47,7 @@ use stacks::core::test_util::{
 use stacks::net::api::postblock_proposal::{
     BlockValidateOk, BlockValidateReject, BlockValidateResponse,
 };
-use stacks::types::chainstate::{StacksAddress, StacksBlockId, StacksPublicKey};
+use stacks::types::chainstate::{ConsensusHash, StacksAddress, StacksBlockId, StacksPublicKey};
 use stacks::types::PrivateKey;
 use stacks::util::get_epoch_time_secs;
 use stacks::util::hash::MerkleHashFunc;
@@ -203,6 +204,37 @@ impl<S: Signer<T> + Send + 'static, T: SignerEventTrait + 'static> SpawnedSigner
     fn supported_protocol_version(&self) -> u64 {
         self.config.supported_signer_protocol_version
     }
+}
+
+/// The active protocol version a reward set with the given `weights` agrees
+/// on when each signer in `local_versions` advertises that locally supported
+/// version, or `None` if no version reaches the agreement threshold. This asks
+/// production's own [`GlobalStateEvaluator`], so the tests cannot drift from
+/// the rule the signers apply.
+pub fn agreed_protocol_version(
+    local_versions: &[(StacksAddress, u64)],
+    weights: HashMap<StacksAddress, u32>,
+) -> Option<u64> {
+    let address_updates = local_versions
+        .iter()
+        .map(|(address, local_version)| {
+            // The evaluator reads only the locally supported version. Active
+            // version 0 with V0 content is a valid update for any of them.
+            let update = StateMachineUpdate::new(
+                0,
+                *local_version,
+                StateMachineUpdateContent::V0 {
+                    burn_block: ConsensusHash([0; 20]),
+                    burn_block_height: 0,
+                    current_miner: StateMachineUpdateMinerState::NoValidMiner,
+                },
+            )
+            .expect("V0 content is valid for active version 0");
+            (address.clone(), update)
+        })
+        .collect();
+    GlobalStateEvaluator::new(address_updates, weights)
+        .determine_latest_supported_signer_protocol_version()
 }
 
 impl<Z: SpawnedSignerTrait> SignerTest<Z> {
@@ -1475,30 +1507,27 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
             .collect()
     }
 
-    /// Get the signer addresses and corresponding majority versions
+    /// The weight of each signer in the current reward set, by address: the
+    /// same source each signer builds its `address_weights` from.
+    pub fn current_reward_set_weights(&self) -> HashMap<StacksAddress, u32> {
+        let reward_cycle = self.get_current_reward_cycle();
+        SignerEntries::parse(false, &self.get_reward_set_signers(reward_cycle))
+            .expect("Failed to parse the reward set signers")
+            .signer_addr_to_weight
+    }
+
+    /// Get the signer addresses, each paired with the active protocol version
+    /// the current reward set should agree on (see [`agreed_protocol_version`]).
+    /// If the versions these signers advertise do not carry the reward set,
+    /// each keeps its own version.
     pub fn signer_addresses_versions_majority(&self) -> Vec<(StacksAddress, u64)> {
         let mut signer_address_versions = self.signer_addresses_versions();
-        // Round up so a fractional threshold cannot count fewer than 70% of signers.
-        let majority = (signer_address_versions.len() * 7).div_ceil(10) as u64;
-        let mut protocol_versions = HashMap::new();
-        for (_, version) in &self.signer_addresses_versions() {
-            let entry = protocol_versions.entry(*version).or_insert_with(|| 0);
-            *entry += 1;
-        }
-
-        // find the highest version number supported by a threshold number of signers
-        let mut protocol_versions: Vec<_> = protocol_versions.into_iter().collect();
-        protocol_versions.sort_by_key(|(version, _)| *version);
-        let mut total_weight_support = 0;
-        for (version, weight_support) in protocol_versions.into_iter().rev() {
-            total_weight_support += weight_support;
-            if total_weight_support >= majority {
-                // We need to actually overwrite the versions passed in since the signers will go with the majority value if they can
-                signer_address_versions
-                    .iter_mut()
-                    .for_each(|(_, v)| *v = version);
-                break;
-            }
+        let weights = self.current_reward_set_weights();
+        if let Some(active_version) = agreed_protocol_version(&signer_address_versions, weights) {
+            // Overwrite the versions passed in: signers go with the agreed value.
+            signer_address_versions
+                .iter_mut()
+                .for_each(|(_, version)| *version = active_version);
         }
         signer_address_versions
     }

@@ -22,17 +22,22 @@ def baseline_matrix(releases, policy, override=""):
     # Releases older than min_release cannot run the scenarios' epoch schedule.
     minimum = release_key(policy["min_release"])
     tags = []
-    for release in sorted(releases, key=lambda r: r.get("published_at") or "", reverse=True):
+    for release in releases:
         if release.get("draft") or release.get("prerelease"):
             continue
         assets = {a["name"] for a in release["assets"]}
         tag = release["tag_name"]
-        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", tag):
+        # Only plain dotted-number tags: `release_key` cannot order prefixed
+        # (`signer-...`) or suffixed (`-rc1`) tags against them.
+        if not re.fullmatch(r"\d+(\.\d+)+", tag):
             continue
         if release_key(tag) < minimum:
             continue
         if "linux-glibc-x64.zip" in assets and tag not in tags:
             tags.append(tag)
+    # Rank by version, not publication date: a hotfix for an older line
+    # published after a newer release must not become the latest baseline.
+    tags.sort(key=release_key, reverse=True)
     if override:
         if override not in tags:
             raise ValueError(f"Explicit baseline is not a published stable release at or above {policy['min_release']} with a Linux archive")
