@@ -50,7 +50,38 @@ use crate::util_lib::db::{
     Error as db_error, FromColumn, FromRow,
 };
 
-pub const ATLASDB_VERSION: &str = "2";
+/// Schema versions of the Atlas DB, as recorded in `db_config.version`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AtlasSchemaVersion {
+    V1,
+    V2,
+    V3,
+}
+
+impl AtlasSchemaVersion {
+    /// The schema version this release creates and migrates to.
+    const LATEST: Self = Self::V3;
+
+    /// The value stored in `db_config.version` for this schema version.
+    fn as_db_str(self) -> &'static str {
+        match self {
+            Self::V1 => "1",
+            Self::V2 => "2",
+            Self::V3 => "3",
+        }
+    }
+
+    /// Parse a `db_config.version` value, or `None` if this release does not
+    /// know it (for example, a DB written by a newer release).
+    fn from_db_str(version: &str) -> Option<Self> {
+        match version {
+            "1" => Some(Self::V1),
+            "2" => Some(Self::V2),
+            "3" => Some(Self::V3),
+            _ => None,
+        }
+    }
+}
 
 /// The maximum number of atlas attachment instances that should be
 /// checked at once (this is used to limit the return size of
@@ -98,6 +129,45 @@ const ATLASDB_SCHEMA_2: &[&str] = &[
     r#"
     UPDATE attachment_instances SET status = 2;
     "#,
+];
+
+// Schema 2 declared `index_block_hash`, `contract_id` and `tx_id` as `STRING`,
+//  which SQLite does not recognize and so gives NUMERIC affinity. Hex strings
+//  that look like numbers were then stored as INTEGER or REAL rather than as
+//  text, and such rows fail to decode as an `AttachmentInstance`. Rebuild the
+//  table with TEXT columns. Rows whose values were already converted are
+//  dropped: the original hex cannot be reliably restored (a REAL cannot hold
+//  a 64-digit value exactly, and an exponent form such as `12e3` is stored as
+//  the same INTEGER as `12000`).
+const ATLASDB_SCHEMA_3: &[&str] = &[
+    r#"
+    CREATE TABLE attachment_instances_v3(
+        content_hash TEXT,
+        created_at INTEGER NOT NULL,
+        index_block_hash TEXT NOT NULL,
+        attachment_index INTEGER NOT NULL,
+        block_height INTEGER NOT NULL,
+        is_available INTEGER NOT NULL,
+        metadata TEXT NOT NULL,
+        contract_id TEXT NOT NULL,
+        tx_id TEXT NOT NULL,
+        status INTEGER,
+        PRIMARY KEY(index_block_hash, contract_id, attachment_index)
+    );"#,
+    r#"
+    INSERT INTO attachment_instances_v3 (
+        content_hash, created_at, index_block_hash, attachment_index, block_height,
+        is_available, metadata, contract_id, tx_id, status)
+    SELECT
+        content_hash, created_at, index_block_hash, attachment_index, block_height,
+        is_available, metadata, contract_id, tx_id, status
+    FROM attachment_instances
+    WHERE typeof(index_block_hash) = 'text'
+        AND typeof(contract_id) = 'text'
+        AND typeof(tx_id) = 'text'
+    ;"#,
+    "DROP TABLE attachment_instances;",
+    "ALTER TABLE attachment_instances_v3 RENAME TO attachment_instances;",
 ];
 
 const ATLASDB_INDEXES: &[&str] = &[
@@ -201,11 +271,13 @@ impl AtlasDB {
     }
 
     /// Get the database schema version, given a DB connection
-    fn get_schema_version(conn: &Connection) -> Result<String, db_error> {
-        let version = conn.query_row("SELECT MAX(version) from db_config", NO_PARAMS, |row| {
-            row.get(0)
-        })?;
-        Ok(version)
+    fn get_schema_version(conn: &Connection) -> Result<AtlasSchemaVersion, db_error> {
+        let version: String =
+            conn.query_row("SELECT MAX(version) from db_config", NO_PARAMS, |row| {
+                row.get(0)
+            })?;
+        AtlasSchemaVersion::from_db_str(&version)
+            .ok_or_else(|| db_error::Other(format!("Unknown Atlas DB schema version {version}")))
     }
 
     fn instantiate(&mut self) -> Result<(), db_error> {
@@ -219,10 +291,13 @@ impl AtlasDB {
         for row_text in ATLASDB_SCHEMA_2 {
             tx.execute_batch(row_text)?;
         }
+        for row_text in ATLASDB_SCHEMA_3 {
+            tx.execute_batch(row_text)?;
+        }
 
         tx.execute(
             "INSERT INTO db_config (version) VALUES (?1)",
-            params![ATLASDB_VERSION],
+            params![AtlasSchemaVersion::LATEST.as_db_str()],
         )?;
 
         if let Some(attachments) = genesis_attachments {
@@ -318,16 +393,13 @@ impl AtlasDB {
 
     fn check_schema_version_or_error(&mut self) -> Result<(), db_error> {
         match Self::get_schema_version(self.conn()) {
+            Ok(AtlasSchemaVersion::LATEST) => Ok(()),
             Ok(version) => {
-                let expected_version = ATLASDB_VERSION.to_string();
-                if version == expected_version {
-                    Ok(())
-                } else {
-                    let version = version.parse().expect(
-                        "Invalid schema version for AtlasDB: should be a parseable integer",
-                    );
-                    Err(db_error::OldSchema(version))
-                }
+                let version = version
+                    .as_db_str()
+                    .parse()
+                    .expect("BUG: Atlas DB schema versions are integers");
+                Err(db_error::OldSchema(version))
             }
             Err(e) => panic!("Error obtaining the version of the Atlas DB: {:?}", e),
         }
@@ -340,30 +412,79 @@ impl AtlasDB {
 
         db_conn.execute(
             "INSERT OR REPLACE INTO db_config (version) VALUES (?1)",
-            params!["2"],
+            params![AtlasSchemaVersion::V2.as_db_str()],
         )?;
 
         Ok(())
     }
 
+    /// Rebuild `attachment_instances` with TEXT columns (see [`ATLASDB_SCHEMA_3`]).
+    fn apply_schema_3(db_conn: &Connection) -> Result<(), db_error> {
+        // The migration drops these rows for good, so record which instances
+        //  they were. This must select the complement of the copy's filter in
+        //  `ATLASDB_SCHEMA_3`. `contract_id` is cast because it may be one of
+        //  the columns that is not stored as text.
+        let mut stmt = db_conn.prepare(
+            "SELECT block_height, attachment_index, CAST(contract_id AS TEXT)
+             FROM attachment_instances
+             WHERE typeof(index_block_hash) != 'text'
+                OR typeof(contract_id) != 'text'
+                OR typeof(tx_id) != 'text'",
+        )?;
+        let dropped = stmt.query_map(NO_PARAMS, |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, u32>(1)?,
+                row.get::<_, String>(2)?,
+            ))
+        })?;
+        for row in dropped {
+            let (block_height, attachment_index, contract_id) = row?;
+            warn!(
+                "Atlas: dropping attachment instance that cannot be decoded";
+                "stacks_height" => block_height,
+                "contract_id" => %contract_id,
+                "attachment_index" => attachment_index,
+            );
+        }
+
+        for row_text in ATLASDB_SCHEMA_3 {
+            db_conn.execute_batch(row_text)?;
+        }
+
+        db_conn.execute(
+            "INSERT OR REPLACE INTO db_config (version) VALUES (?1)",
+            params![AtlasSchemaVersion::V3.as_db_str()],
+        )?;
+
+        Ok(())
+    }
+
+    /// Apply each migration in turn, in one transaction, until the DB is at
+    /// [`AtlasSchemaVersion::LATEST`].
     fn check_schema_version_and_update(&mut self) -> Result<(), db_error> {
         let tx = self.tx_begin()?;
-        match AtlasDB::get_schema_version(&tx) {
-            Ok(version) => {
-                let expected_version = ATLASDB_VERSION.to_string();
-                if version == expected_version {
-                    return Ok(());
-                }
-                if version == "1" {
-                    Self::apply_schema_2(&tx)?;
-                    tx.commit()?;
-                    Ok(())
-                } else {
-                    panic!("The schema version of the Atlas DB is invalid.")
-                }
-            }
+        let mut version = match AtlasDB::get_schema_version(&tx) {
+            Ok(version) => version,
             Err(e) => panic!("Error obtaining the version of the Atlas DB: {:?}", e),
+        };
+        while version != AtlasSchemaVersion::LATEST {
+            version = match version {
+                AtlasSchemaVersion::V1 => {
+                    Self::apply_schema_2(&tx)?;
+                    AtlasSchemaVersion::V2
+                }
+                AtlasSchemaVersion::V2 => {
+                    Self::apply_schema_3(&tx)?;
+                    AtlasSchemaVersion::V3
+                }
+                AtlasSchemaVersion::V3 => {
+                    unreachable!("BUG: no migration from Atlas DB schema version 3")
+                }
+            };
         }
+        tx.commit()?;
+        Ok(())
     }
 
     #[cfg(test)]
@@ -408,6 +529,14 @@ impl AtlasDB {
         }
         tx.commit()?;
 
+        Ok(db)
+    }
+
+    #[cfg(test)]
+    /// Only ever to be used in testing, open and instantiate a V2 atlasdb
+    pub fn connect_memory_db_v2(atlas_config: AtlasConfig) -> Result<AtlasDB, db_error> {
+        let db = Self::connect_memory_db_v1(atlas_config)?;
+        Self::apply_schema_2(&db.conn)?;
         Ok(db)
     }
 

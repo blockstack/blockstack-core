@@ -805,9 +805,9 @@ fn schema_2_migration() {
 
     let attachments = [
         AttachmentInstance {
-            // content_hash, index_block_hash, and txid must contain hex letters!
-            //  because their fields are declared `STRING`, if you supply all numerals,
-            //  sqlite assigns the field a REAL affinity (instead of TEXT)
+            // index_block_hash and txid must contain hex letters: schema 1 declares
+            //  them `STRING`, so all-numeral values would be stored as numbers and
+            //  then dropped by the schema 3 migration
             content_hash: Hash160([0xa0; 20]),
             attachment_index: 1,
             stacks_block_height: 1,
@@ -884,6 +884,18 @@ fn schema_2_migration() {
         atlas_db.queued_attachments().unwrap().is_empty(),
         "Should have no attachment instance marked 'queued'"
     );
+
+    let version: String = atlas_db
+        .conn()
+        .query_row("SELECT MAX(version) FROM db_config", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, "3");
+
+    // The schema 3 table stores numeric-looking hex as text.
+    let mut atlas_db = atlas_db;
+    let numeric = numeric_hex_attachment_instance(2, Txid([0x11; 32]));
+    atlas_db.queue_attachment_instance(&numeric).unwrap();
+    assert_eq!(atlas_db.queued_attachments().unwrap(), vec![numeric]);
 }
 
 #[test]
@@ -1316,4 +1328,156 @@ fn test_attachments_inventory_requests_hashing() {
     requests.insert(attachments_inventory_4_request.key(), 4);
 
     println!("{:?}", requests);
+}
+
+/// An attachment instance whose hex-encoded `index_block_hash` and `tx_id`
+/// consist only of decimal digits, optionally with an `e` between them.
+fn numeric_hex_attachment_instance(attachment_index: u32, tx_id: Txid) -> AttachmentInstance {
+    AttachmentInstance {
+        content_hash: Hash160([0xa0; 20]),
+        attachment_index,
+        stacks_block_height: 1,
+        index_block_hash: StacksBlockId([0x22; 32]),
+        metadata: "".into(),
+        contract_id: QualifiedContractIdentifier::transient(),
+        tx_id,
+        canonical_stacks_tip_height: None,
+    }
+}
+
+/// A `tx_id` whose hex is digits, then a single `e`, then digits.
+fn exponent_form_txid() -> Txid {
+    let mut bytes = [0x11; 32];
+    bytes[15] = 0x1e;
+    Txid(bytes)
+}
+
+#[test]
+fn numeric_hex_values_round_trip() {
+    let atlas_config = AtlasConfig {
+        contracts: HashSet::new(),
+        attachments_max_size: 1024,
+        max_uninstantiated_attachments: 10,
+        uninstantiated_attachments_expire_after: 0,
+        unresolved_attachment_instances_expire_after: 10,
+        genesis_attachments: None,
+    };
+    let mut atlas_db = AtlasDB::connect_memory(atlas_config).unwrap();
+
+    let instances = [
+        numeric_hex_attachment_instance(1, Txid([0x11; 32])),
+        numeric_hex_attachment_instance(2, exponent_form_txid()),
+        numeric_hex_attachment_instance(3, Txid([0x00; 32])),
+    ];
+    for instance in instances.iter() {
+        atlas_db.queue_attachment_instance(instance).unwrap();
+    }
+
+    let stored_types: Vec<(String, String)> = atlas_db
+        .conn()
+        .prepare("SELECT typeof(index_block_hash), typeof(tx_id) FROM attachment_instances")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(stored_types.len(), instances.len());
+    for stored_type in stored_types {
+        assert_eq!(stored_type, ("text".to_string(), "text".to_string()));
+    }
+
+    let mut queued = atlas_db.queued_attachments().unwrap();
+    queued.sort_by_key(|instance| instance.attachment_index);
+    assert_eq!(queued, instances);
+}
+
+#[test]
+fn schema_3_migration() {
+    let atlas_config = AtlasConfig {
+        contracts: HashSet::new(),
+        attachments_max_size: 1024,
+        max_uninstantiated_attachments: 10,
+        uninstantiated_attachments_expire_after: 0,
+        unresolved_attachment_instances_expire_after: 10,
+        genesis_attachments: None,
+    };
+    let mut atlas_db = AtlasDB::connect_memory_db_v2(atlas_config.clone()).unwrap();
+
+    let readable = AttachmentInstance {
+        content_hash: Hash160([0xa0; 20]),
+        attachment_index: 1,
+        stacks_block_height: 1,
+        index_block_hash: StacksBlockId([0xb1; 32]),
+        metadata: "".into(),
+        contract_id: QualifiedContractIdentifier::transient(),
+        tx_id: Txid([0x2f; 32]),
+        canonical_stacks_tip_height: None,
+    };
+    // Each row has exactly one column that schema 2 does not store as text.
+    let numeric_block_only = numeric_hex_attachment_instance(2, Txid([0x2f; 32]));
+    let numeric_txid_only = AttachmentInstance {
+        index_block_hash: StacksBlockId([0xb1; 32]),
+        ..numeric_hex_attachment_instance(3, Txid([0x11; 32]))
+    };
+    let exponent_txid_only = AttachmentInstance {
+        index_block_hash: StacksBlockId([0xb1; 32]),
+        ..numeric_hex_attachment_instance(4, exponent_form_txid())
+    };
+    let unreadable = [numeric_block_only, numeric_txid_only, exponent_txid_only];
+    atlas_db.queue_attachment_instance(&readable).unwrap();
+    for instance in unreadable.iter() {
+        atlas_db.queue_attachment_instance(instance).unwrap();
+    }
+
+    // The node never writes a `contract_id` that is not text, so insert one
+    //  directly to cover that column's filter.
+    atlas_db
+        .conn()
+        .execute(
+            "INSERT INTO attachment_instances (
+                content_hash, created_at, index_block_hash, attachment_index, block_height,
+                is_available, metadata, contract_id, tx_id, status)
+            VALUES (?1, 0, ?2, 5, 1, 0, '', '12345', ?3, ?4)",
+            params![
+                Hash160([0xa0; 20]),
+                StacksBlockId([0xb1; 32]),
+                Txid([0x2f; 32]),
+                super::db::AttachmentInstanceStatus::Queued,
+            ],
+        )
+        .unwrap();
+
+    // Under schema 2 the numeric-looking values are not stored as text.
+    let non_text_counts: (u32, u32, u32) = atlas_db
+        .conn()
+        .query_row(
+            "SELECT SUM(typeof(index_block_hash) != 'text'), SUM(typeof(contract_id) != 'text'), SUM(typeof(tx_id) != 'text') FROM attachment_instances",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(non_text_counts, (1, 1, 2));
+
+    // perform the migration and unwrap() to assert that it runs okay
+    let atlas_db = AtlasDB::connect_with_sqlconn(atlas_config, atlas_db.conn).unwrap();
+
+    let version: String = atlas_db
+        .conn()
+        .query_row("SELECT MAX(version) FROM db_config", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, "3");
+
+    // The status index is rebuilt on the new table.
+    let status_index: u32 = atlas_db
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'index_instance_status' AND tbl_name = 'attachment_instances'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(status_index, 1);
+
+    // Readable rows are kept and remain queued; unreadable rows are dropped.
+    assert_eq!(atlas_db.queued_attachments().unwrap(), vec![readable]);
 }
