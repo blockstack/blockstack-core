@@ -4,13 +4,12 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-clap = { version = "4.5.44", features = ["derive"] }
+clap = { workspace = true }
 clarity = { path = "../../clarity", default-features = false, features = ["asset-map-json"] }
 stackslib = { package = "stackslib", path = "../../stackslib", default-features = false }
 stacks-marf = { path = "../../stacks-marf" }
 stacks-common = { path = "../../stacks-common", default-features = false }
 slog = { workspace = true }
-lazy_static = { version = "1.4.0", default-features = false }
 serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true }

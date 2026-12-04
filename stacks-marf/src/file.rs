@@ -123,9 +123,8 @@ pub(super) fn read_exact_at(file: &fs::File, buf: &mut [u8], offset: u64) -> io:
 fn prefetch_file_range(file: &File, offset: u64, len: u64) -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        use std::os::unix::io::AsRawFd;
         nix::fcntl::posix_fadvise(
-            file.as_raw_fd(),
+            file,
             offset as i64,
             len as i64,
             nix::fcntl::PosixFadviseAdvice::POSIX_FADV_WILLNEED,
@@ -291,9 +290,38 @@ impl TrieFile {
         bhh: &T,
         buffer: &[u8],
     ) -> Result<u32, Error> {
-        let offset = self.append_trie_blob(db, buffer)?;
-        test_debug!("Stored trie blob {} to offset {}", bhh, offset);
-        trie_sql::write_external_trie_blob(db, bhh, offset, buffer.len() as u64)
+        self.store_trie_blob_with(db, bhh, buffer.len() as u64, |_, writer| {
+            Ok(writer.write_all(buffer)?)
+        })
+    }
+
+    /// Store a serialized trie in the external file, returning its SQL identifier. Bytes are
+    /// durable before their extent is registered in the caller's transaction.
+    ///
+    /// The caller must enforce the exact length and roll back on failure. Failed writes may leave
+    /// unregistered bytes, which subsequent writes reuse.
+    pub fn store_trie_blob_with<T: MarfTrieId>(
+        &mut self,
+        db: &Connection,
+        target: &T,
+        length: u64,
+        copy: impl FnOnce(&Connection, &mut dyn Write) -> Result<(), Error>,
+    ) -> Result<u32, Error> {
+        // Write after the last registered extent, reusing any unregistered bytes left by a failed write.
+        let offset = trie_sql::get_external_blobs_length(db)?;
+        offset.checked_add(length).ok_or(Error::BadSeekValue)?;
+
+        self.seek(SeekFrom::Start(offset))?;
+
+        copy(db, self)?;
+
+        // Flush and sync the external file to ensure data durability before registering the blob in the DB.
+        self.flush()?;
+        self.sync_data()?;
+
+        // Register the new trie blob in the database with its offset and length.
+        test_debug!("Stored trie blob {} to offset {}", target, offset);
+        trie_sql::write_external_trie_blob(db, target, offset, length)
     }
 
     /// Read a trie blob in its entirety from the DB
@@ -576,6 +604,7 @@ impl TrieFile {
         &mut self,
         db: &Connection,
     ) -> Result<Vec<(TrieHash, T)>, Error> {
+        // TODO: Move this SQL into a dedicated test helper in the trie_sql module.
         let mut s =
             db.prepare("SELECT block_hash, external_offset FROM marf_data WHERE unconfirmed = 0 ORDER BY block_hash")?;
         let rows = s.query_and_then(params![], |row| {
@@ -597,18 +626,6 @@ impl TrieFile {
             Ok((root_hash, block_hash))
         })?;
         rows.collect()
-    }
-
-    /// Append a serialized trie to the TrieFile.
-    /// Returns the offset at which it was appended.
-    pub fn append_trie_blob(&mut self, db: &Connection, buf: &[u8]) -> Result<u64, Error> {
-        let offset = trie_sql::get_external_blobs_length(db)?;
-        test_debug!("Write trie of {} bytes at {}", buf.len(), offset);
-        self.seek(SeekFrom::Start(offset))?;
-        self.write_all(buf)?;
-        self.flush()?;
-        self.sync_data()?;
-        Ok(offset)
     }
 
     /// Read a block's [`BlobHeader`].

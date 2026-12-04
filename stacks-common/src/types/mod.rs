@@ -38,7 +38,7 @@ use crate::consts::{
     PEER_VERSION_EPOCH_2_05, PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2,
     PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4, PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0,
     PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2, PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4,
-    PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1, STACKS_EPOCH_MAX,
+    PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1, PEER_VERSION_EPOCH_4_2, STACKS_EPOCH_MAX,
 };
 use crate::types::chainstate::{Opcodes, StacksAddress, StacksPublicKey};
 use crate::util::hash::Hash160;
@@ -168,6 +168,7 @@ define_stacks_epochs! {
     Epoch34 = 0x03004 => "3.4",
     Epoch40 = 0x04000 => "4.0",
     Epoch41 = 0x04001 => "4.1",
+    Epoch42 = 0x04002 => "4.2",
 }
 
 /// Deposit format used for the PoX-5 per-cycle sBTC recipient.
@@ -512,11 +513,11 @@ impl StacksEpochId {
     /// Highest epoch enabled in release builds.
     /// Keep this in sync with `workspace.package.version` in `Cargo.toml` and
     /// `PEER_NETWORK_EPOCH` (validated in tests and `validate_epochs()`).
-    pub const RELEASE_LATEST_EPOCH: StacksEpochId = StacksEpochId::Epoch40;
+    pub const RELEASE_LATEST_EPOCH: StacksEpochId = StacksEpochId::Epoch41;
 
     #[cfg(any(test, feature = "testing"))]
     pub const fn latest() -> StacksEpochId {
-        StacksEpochId::Epoch41
+        StacksEpochId::Epoch42
     }
 
     #[cfg(not(any(test, feature = "testing")))]
@@ -933,7 +934,7 @@ impl StacksEpochId {
             | Self::Epoch33
             | Self::Epoch34
             | Self::Epoch40 => SbtcDepositFormat::V1,
-            Self::Epoch41 => SbtcDepositFormat::V2,
+            Self::Epoch41 | Self::Epoch42 => SbtcDepositFormat::V2,
         }
     }
 
@@ -1085,6 +1086,7 @@ impl StacksEpochId {
             StacksEpochId::Epoch34 => PEER_VERSION_EPOCH_3_4,
             StacksEpochId::Epoch40 => PEER_VERSION_EPOCH_4_0,
             StacksEpochId::Epoch41 => PEER_VERSION_EPOCH_4_1,
+            StacksEpochId::Epoch42 => PEER_VERSION_EPOCH_4_2,
         }
     }
 }

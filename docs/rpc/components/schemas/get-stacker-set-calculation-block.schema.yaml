@@ -1,0 +1,44 @@
+title: GetStackerSetCalculationBlock
+type: object
+additionalProperties: false
+description: |
+  Metadata of the Nakamoto block which calculated the reward set of a reward cycle. This is
+  the first Stacks block, in the fork of the requested tip, of the prepare phase for the
+  reward cycle: the first block of the first tenure in that prepare phase.
+required:
+  - reward_cycle
+  - block_id
+  - block_hash
+  - consensus_hash
+  - block_height
+  - burn_block_hash
+  - burn_block_height
+properties:
+  reward_cycle:
+    type: integer
+    format: uint64
+    description: The reward cycle whose reward set this block calculated
+  block_id:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+    description: The index block hash of the block
+  block_hash:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+    description: The header hash of the block
+  consensus_hash:
+    type: string
+    pattern: "^[0-9a-f]{40}$"
+    description: The consensus hash of the block's tenure
+  block_height:
+    type: integer
+    format: uint64
+    description: The Stacks height of the block
+  burn_block_hash:
+    type: string
+    pattern: "^[0-9a-f]{64}$"
+    description: The hash of the burnchain block which selected the block's tenure
+  burn_block_height:
+    type: integer
+    format: uint64
+    description: The height of the burnchain block which selected the block's tenure

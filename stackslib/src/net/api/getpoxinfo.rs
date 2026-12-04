@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use clarity::vm::clarity::ClarityConnection;
+use clarity::vm::contexts::CalleeFilter;
 use clarity::vm::costs::{ExecutionCost, LimitedCostTracker};
 use clarity::vm::errors::ClarityEvalError;
 use clarity::vm::types::{PrincipalData, StandardPrincipalData};
@@ -237,7 +238,7 @@ impl RPCPoxInfoData {
                                     &contract_identifier,
                                     function,
                                     vec![],
-                                    true,
+                                    CalleeFilter::ReadOnly,
                                 )
                                 .map_err(ClarityEvalError::from)
                         },
@@ -601,11 +602,11 @@ impl RPCPoxInfoData {
 
 /// Decode the HTTP request
 impl HttpRequest for RPCPoxInfoRequestHandler {
-    fn verb(&self) -> &'static str {
+    fn verb() -> &'static str {
         "GET"
     }
 
-    fn path_regex(&self) -> Regex {
+    fn path_regex() -> Regex {
         Regex::new(r#"^/v2/pox$"#).unwrap()
     }
 
