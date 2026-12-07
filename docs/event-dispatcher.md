@@ -40,7 +40,7 @@ Note that this is only meant to deal with bursts of events. If your event observ
 ## Important Notes
 
 *   **`/new_microblocks` Endpoint Limitation:** Event delivery via the `/new_microblocks` endpoint (and by extension, events sourced from microblocks delivered to `/new_block`) is **only supported until epoch 2.5**. After this epoch, observers will no longer receive events on this path for new microblocks.
-*   **`/attachments/new` Implicit Subscription:** All observers, regardless of their `events_keys` configuration, implicitly receive payloads on the `/attachments/new` endpoint for new AtlasDB attachments.
+*   **`/attachments/new` Subscription:** Payloads on the `/attachments/new` endpoint are only delivered to observers subscribed with `"attachments"` or `"*"`. Earlier versions delivered them to every observer regardless of `events_keys`.
 
 
 ## Configuring Event Subscriptions (`events_keys`)
@@ -57,6 +57,7 @@ Below is a comprehensive list of valid keys and their behaviors:
         *   `/new_mempool_tx`: For new mempool transactions.
         *   `/drop_mempool_tx`: For dropped mempool transactions.
         *   `/new_burn_block`: For new burnchain blocks.
+        *   `/attachments/new`: For new AtlasDB attachments.
     *   **Note**: This key does NOT by itself subscribe to the StackerDB events (`/stackerdb_chunks`), or block proposal responses (`/proposal_response`).
 
 *   `"stx"`: Subscribes to STX token operation events.
@@ -89,6 +90,10 @@ Below is a comprehensive list of valid keys and their behaviors:
     *   **Description**: Captures validation responses for block proposals (relevant for Nakamoto consensus).
     *   **Events delivered to**: `/proposal_response`.
     *   **Note**: Requires specific subscription; not included in `*`.
+
+*   `"attachments"`: Subscribes to new AtlasDB attachment events.
+    *   **Description**: Captures attachments (e.g. BNS zonefiles) processed by the node's Atlas subsystem.
+    *   **Events delivered to**: `/attachments/new`.
 
 *   **Smart Contract Event**: Subscribes to a specific smart contract event.
     *   **Description**: Allows subscription to events emitted by a particular smart contract.
@@ -148,7 +153,7 @@ The section below has example json encodings for each of the burnchain operation
   "parent_microblock_sequence": 0,
   "transactions": [
     {
-      "contract_abi": null,
+      "contract_interface": null,
       "burnchain_op": null,
       "raw_result": "0x03",
       "raw_tx": "0x808000000004008bc5147525b8f477f0bc4522a88c8339b2494db50000000000000002000000000000000001015814daf929d8700af344987681f44e913890a12e38550abe8e40f149ef5269f40f4008083a0f2e0ddf65dcd05ecfc151c7ff8a5308ad04c77c0e87b5aeadad31010200000000040000000000000000000000000000000000000000000000000000000000000000",
@@ -160,7 +165,7 @@ The section below has example json encodings for each of the burnchain operation
       "microblock_parent_hash": "None"
     },
     {
-      "contract_abi": null,
+      "contract_interface": null,
       "burnchain_op": null,
       "raw_result": "0x03",
       "raw_tx": "0x80800000000400f942874ce525e87f21bbe8c121b12fac831d02f4000000000000000000000000000003e800006ae29867aec4b0e4f776bebdcea7f6d9a24eeff370c8c739defadfcbb52659b30736ad4af021e8fb741520a6c65da419fdec01989fdf0032fc1838f427a9a36102010000000000051ac2d519faccba2e435f3272ff042b89435fd160ff00000000000003e800000000000000000000000000000000000000000000000000000000000000000000",
@@ -192,7 +197,7 @@ The section below has example json encodings for each of the burnchain operation
           "vtxindex": 10
         }
       },
-      "contract_abi": null,
+      "contract_interface": null,
       "execution_cost": {
         "read_count": 0,
         "read_length": 0,
@@ -443,7 +448,7 @@ Delivers data for one or more microblocks, either self-emitted or received from 
   ],
   "transactions": [
     {
-      "contract_abi": null,
+      "contract_interface": null,
       "burnchain_op": null,
       "raw_result": "0x03",
       "raw_tx": "0x808000000004008bc5147525b8f477f0bc4522a88c8339b2494db50000000000000002000000000000000001015814daf929d8700af344987681f44e913890a12e38550abe8e40f149ef5269f40f4008083a0f2e0ddf65dcd05ecfc151c7ff8a5308ad04c77c0e87b5aeadad31010200000000040000000000000000000000000000000000000000000000000000000000000000",
@@ -455,7 +460,7 @@ Delivers data for one or more microblocks, either self-emitted or received from 
       "microblock_parent_hash": "0x4893ab44636023efa08374033428e44eca490582bd39a6e61f3b6cf749b474bd"
     },
     {
-      "contract_abi": null,
+      "contract_interface": null,
       "burnchain_op": null,
       "raw_result": "0x03",
       "raw_tx": "0x80800000000400f942874ce525e87f21bbe8c121b12fac831d02f4000000000000000000000000000003e800006ae29867aec4b0e4f776bebdcea7f6d9a24eeff370c8c739defadfcbb52659b30736ad4af021e8fb741520a6c65da419fdec01989fdf0032fc1838f427a9a36102010000000000051ac2d519faccba2e435f3272ff042b89435fd160ff00000000000003e800000000000000000000000000000000000000000000000000000000000000000000",
@@ -540,7 +545,7 @@ Delivers data related to mutations in a StackerDB replica this node subscribes t
 
 ### `POST /attachments/new`
 Delivers information about new AtlasDB attachments processed by the node.
-*   **Triggered by**: Implicitly for all observers.
+*   **Triggered by keys**: `*`, `"attachments"`.
 *   **Payload Summary**: A JSON array, where each object represents an attachment and includes its index, block details, content hash, contract ID, metadata, transaction ID, and raw content.
 
 *Example Payload:*

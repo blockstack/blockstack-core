@@ -20,10 +20,11 @@ use std::thread;
 use std::time::{Instant, SystemTime};
 
 use clarity::boot_util::boot_code_id;
+use clarity::vm::analysis::contract_interface_builder::build_contract_interface;
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::events::SmartContractEventData;
 use clarity::vm::types::StacksAddressExtensions;
-use clarity::vm::{ClarityName, ContractName, Value};
+use clarity::vm::{analysis, ClarityName, ClarityVersion, ContractName, Value};
 use rusqlite::Connection;
 use serial_test::serial;
 use stacks::address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG};
@@ -50,12 +51,13 @@ use stacks::util::hash::{Hash160, Sha512Trunc256Sum};
 use stacks::util::secp256k1::MessageSignature;
 use stacks_common::bitvec::BitVec;
 use stacks_common::types::chainstate::{BurnchainHeaderHash, StacksBlockId};
+use stacks_common::types::StacksEpochId;
 use tempfile::tempdir;
 use tiny_http::{Method, Response, Server, StatusCode};
 
-use crate::event_dispatcher::payloads::*;
 use crate::event_dispatcher::*;
 
+/// Post-condition rollback suppresses transaction events in the delivered block payload.
 #[test]
 fn test_post_condition_aborted_transaction_does_not_emit_events() {
     // Create a transaction receipt with post_condition_aborted = true and a dummy event
@@ -104,7 +106,7 @@ fn test_post_condition_aborted_transaction_does_not_emit_events() {
         post_condition_aborted: true,
         result: Value::okay_true(),
         stx_burned: 0,
-        contract_analysis: None,
+        contract_interface: None,
         execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         tx_index: 0,
@@ -963,7 +965,7 @@ fn make_new_block_txs_payload_vm_error() {
         events: vec![],
         post_condition_aborted: true,
         result: Value::okay_true(),
-        contract_analysis: None,
+        contract_interface: None,
         execution_cost: ExecutionCost {
             write_length: 0,
             write_count: 0,
@@ -987,54 +989,51 @@ fn make_new_block_txs_payload_vm_error() {
     assert_eq!(payload_with_error.vm_error, receipt.vm_error);
 }
 
+/// Deployment payloads preserve the ABI's JSON fields and emit explicit null on opt-out.
 #[test]
-/// The `contract_interface` field is populated when inclusion is enabled, and is
-/// always `None` when disabled -- even when the receipt carries a contract analysis.
 fn make_new_block_txs_payload_contract_interface_toggle() {
-    let privkey = StacksPrivateKey::random();
+    let source = "(define-data-var counter uint u0)
+                  (define-read-only (get-counter) (var-get counter))";
     let tx = StacksTransaction {
         version: TransactionVersion::Testnet,
-        chain_id: 0x80000000,
-        auth: TransactionAuth::from_p2pkh(&privkey).unwrap(),
+        chain_id: CHAIN_ID_TESTNET,
+        auth: TransactionAuth::from_p2pkh(&StacksPrivateKey::random()).unwrap(),
         anchor_mode: TransactionAnchorMode::Any,
         post_condition_mode: TransactionPostConditionMode::Allow,
         post_conditions: vec![],
-        payload: TransactionPayload::TokenTransfer(
-            to_addr(&privkey).to_account_principal(),
-            123,
-            TokenTransferMemo([0u8; 34]),
-        ),
+        payload: TransactionPayload::new_smart_contract("counter", source, None).unwrap(),
     };
+    let (_, analysis) =
+        analysis::mem_type_check(source, ClarityVersion::Clarity1, StacksEpochId::Epoch21).unwrap();
+    let receipt =
+        StacksTransactionReceipt::from_smart_contract(tx, vec![], 0, analysis, ExecutionCost::ZERO);
 
-    let analysis = clarity::vm::analysis::ContractAnalysis::new(
-        clarity::vm::types::QualifiedContractIdentifier::transient(),
-        vec![],
-        clarity::vm::costs::LimitedCostTracker::new_free(),
-        stacks_common::types::StacksEpochId::Epoch21,
-        clarity::vm::ClarityVersion::Clarity1,
+    // Compare wire JSON directly: typed deserialization can ignore renamed or unknown fields.
+    let mut included = serde_json::to_value(make_new_block_txs_payload(&receipt, 0, true)).unwrap();
+    let expected_interface = serde_json::json!({
+        "functions": [{
+            "name": "get-counter",
+            "access": "read_only",
+            "args": [],
+            "outputs": { "type": "uint128" }
+        }],
+        "variables": [{ "name": "counter", "access": "variable", "type": "uint128" }],
+        "maps": [],
+        "fungible_tokens": [],
+        "non_fungible_tokens": [],
+        "epoch": "Epoch21",
+        "clarity_version": "Clarity1"
+    });
+    assert_eq!(
+        included.get("contract_interface"),
+        Some(&expected_interface)
     );
+    assert!(included.get("contract_abi").is_none());
 
-    let receipt = StacksTransactionReceipt {
-        transaction: TransactionOrigin::Stacks(tx),
-        events: vec![],
-        post_condition_aborted: false,
-        result: Value::okay_true(),
-        contract_analysis: Some(analysis),
-        execution_cost: ExecutionCost::ZERO,
-        microblock_header: None,
-        vm_error: None,
-        problematic_skipped: None,
-        stx_burned: 0u128,
-        tx_index: 0,
-    };
-
-    // Enabled: the ABI is present because the receipt has a contract analysis.
-    let included = make_new_block_txs_payload(&receipt, 0, true);
-    assert!(included.contract_interface.is_some());
-
-    // Disabled: the ABI is omitted regardless of the receipt's contract analysis.
-    let omitted = make_new_block_txs_payload(&receipt, 0, false);
-    assert!(omitted.contract_interface.is_none());
+    // Opt-out changes only the interface field, retaining it as explicit null.
+    let omitted = serde_json::to_value(make_new_block_txs_payload(&receipt, 0, false)).unwrap();
+    included["contract_interface"] = serde_json::Value::Null;
+    assert_eq!(omitted, included);
 }
 
 #[test]
@@ -1099,7 +1098,7 @@ fn new_block_event_omits_contract_interface_only_for_opted_out_observer() {
         events: vec![],
         post_condition_aborted: false,
         result: Value::okay_true(),
-        contract_analysis: Some(analysis),
+        contract_interface: Some(build_contract_interface(&analysis).unwrap()),
         execution_cost: ExecutionCost::ZERO,
         microblock_header: None,
         vm_error: None,
@@ -1180,6 +1179,7 @@ fn make_tenure_change_tx(payload: TenureChangePayload) -> StacksTransaction {
     }
 }
 
+/// Transaction event JSON preserves the existing wire fields for burnchain-origin receipts.
 #[test]
 fn backwards_compatibility_transaction_event_payload() {
     let tx = make_tenure_change_tx(make_tenure_change_payload());
@@ -1200,7 +1200,7 @@ fn backwards_compatibility_transaction_event_payload() {
         post_condition_aborted: false,
         result: Value::okay_true(),
         stx_burned: 100,
-        contract_analysis: None,
+        contract_interface: None,
         execution_cost: ExecutionCost {
             write_length: 1,
             write_count: 2,
@@ -1230,7 +1230,7 @@ fn backwards_compatibility_transaction_event_payload() {
                     "vtxindex": 0
                 }
             },
-            "contract_abi": null,
+            "contract_interface": null,
             "execution_cost": {
                 "read_count": 4,
                 "read_length": 3,
@@ -1245,13 +1245,12 @@ fn backwards_compatibility_transaction_event_payload() {
             "raw_tx": "0x00",
             "status": "success",
             "tx_index": 0,
+            "vm_error": null,
             "txid": "0xace70e63009a2c2d22c0f948b146d8a28df13a2900f3b5f3cc78b56459ffef05"
         }
         "#;
-    let new_value: TransactionEventPayload = serde_json::from_str(&new_serialized_data)
-        .expect("Failed to deserialize new data as TransactionEventPayload");
-    let old_value: TransactionEventPayload = serde_json::from_str(old_serialized_data)
-        .expect("Failed to deserialize old data as TransactionEventPayload");
+    let new_value: serde_json::Value = serde_json::from_str(&new_serialized_data).unwrap();
+    let old_value: serde_json::Value = serde_json::from_str(old_serialized_data).unwrap();
     assert_eq!(new_value, old_value);
 }
 
@@ -1559,4 +1558,153 @@ fn test_http_delivery_always_blocks_if_queue_size_is_zero() {
     assert!(end_count.load(Ordering::SeqCst) == 1);
 
     mock.assert();
+}
+
+/// `/attachments/new` must only reach observers subscribed via `"attachments"`
+/// or `"*"`. Observers with unrelated keys (here `"memtx"`, `"stx"` and a
+/// contract event) must receive nothing, since an observer that does not
+/// handle the path can stall the node by rejecting the request.
+#[test]
+fn test_attachments_only_sent_to_subscribed_observers() {
+    let contract_event_key = (
+        QualifiedContractIdentifier::parse("ST000000000000000000002AMW42H.sbtc-registry").unwrap(),
+        "print".to_string(),
+    );
+    let cases = [
+        (vec![EventKeyType::Attachments], 1),
+        (vec![EventKeyType::AnyEvent], 1),
+        (vec![EventKeyType::MemPoolTransactions], 0),
+        (vec![EventKeyType::STXEvent], 0),
+        (
+            vec![EventKeyType::SmartContractEvent(contract_event_key)],
+            0,
+        ),
+    ];
+
+    let dir = tempdir().unwrap();
+    let mut dispatcher = EventDispatcher::new(dir.path().to_path_buf());
+
+    let mut servers_and_mocks = vec![];
+    for (events_keys, expected_hits) in cases {
+        let mut server = mockito::Server::new();
+        let mock = server
+            .mock("POST", "/attachments/new")
+            .expect(expected_hits)
+            .create();
+        dispatcher.register_observer(&EventObserverConfig {
+            endpoint: server.url().strip_prefix("http://").unwrap().to_string(),
+            events_keys,
+            timeout_ms: 3_000,
+            disable_retries: true,
+            disable_contract_interface: false,
+        });
+        servers_and_mocks.push((server, mock));
+    }
+
+    let instance = AttachmentInstance {
+        content_hash: Hash160([0; 20]),
+        attachment_index: 0,
+        stacks_block_height: 1,
+        index_block_hash: StacksBlockId([0; 32]),
+        metadata: "".into(),
+        contract_id: boot_code_id("bns", false),
+        tx_id: Txid([0; 32]),
+        canonical_stacks_tip_height: None,
+    };
+    dispatcher.process_new_attachments(&[(instance, Attachment::new(vec![1, 2, 3]))]);
+
+    // Deliveries run in order on the worker thread, so once this returns every
+    // request that was going to be made has been made.
+    dispatcher.catch_up();
+
+    for (_server, mock) in servers_and_mocks {
+        mock.assert();
+    }
+}
+
+/// Nodes before the `"attachments"` key queued `/attachments/new` for every
+/// observer. After an upgrade, replaying such a request to an observer that is
+/// not subscribed (and rejects the path) must not block startup: the request is
+/// dropped, even when a subscribed observer shares its origin. Observers
+/// subscribed via `"attachments"` or `"*"` still get their queued attachments.
+#[test]
+#[serial]
+fn pending_attachment_payloads_skip_unsubscribed_observers() {
+    let dir = tempdir().unwrap();
+    let db_path = dir.path().join("event_observers.sqlite");
+    let mut dispatcher = EventDispatcher::new(dir.path().to_path_buf());
+    let conn =
+        EventDispatcherDbConnection::new(&db_path).expect("Failed to initialize the database");
+    let payload_bytes: Arc<[u8]> = serde_json::to_vec(&json!([])).unwrap().into();
+
+    // Each server hosts one or more observers, given as
+    // (path prefix, events keys, response status, expected hits, queued?).
+    let servers = [
+        vec![("", vec![EventKeyType::MemPoolTransactions], 404, 0, true)],
+        vec![("", vec![EventKeyType::Attachments], 200, 1, true)],
+        vec![("", vec![EventKeyType::AnyEvent], 200, 1, true)],
+        // The unsubscribed observer's queued request must not be replayed via
+        // a subscribed observer on the same origin.
+        vec![
+            ("", vec![EventKeyType::MemPoolTransactions], 404, 0, true),
+            ("/v2", vec![EventKeyType::Attachments], 200, 0, false),
+        ],
+    ];
+
+    let mut servers_and_mocks = vec![];
+    for observers in servers {
+        let mut server = mockito::Server::new();
+        let mut mocks = vec![];
+        for (prefix, events_keys, status, expected_hits, queued) in observers {
+            mocks.push(
+                server
+                    .mock("POST", format!("{prefix}/attachments/new").as_str())
+                    .with_status(status)
+                    .expect(expected_hits)
+                    .create(),
+            );
+            dispatcher.register_observer(&EventObserverConfig {
+                endpoint: format!("{}{prefix}", server.host_with_port()),
+                events_keys,
+                timeout_ms: 3_000,
+                disable_retries: false,
+                disable_contract_interface: false,
+            });
+            if queued {
+                conn.insert_payload(
+                    &EventRequestData {
+                        url: format!("{}{prefix}/attachments/new", server.url()),
+                        payload_bytes: payload_bytes.clone(),
+                        timeout: Duration::from_secs(3),
+                    },
+                    SystemTime::now(),
+                )
+                .expect("Failed to insert payload");
+            }
+        }
+        servers_and_mocks.push((server, mocks));
+    }
+
+    TEST_EVENT_OBSERVER_SKIP_RETRY.set(false);
+
+    // Replay retries a rejected request forever, so run it on a thread and
+    // fail on timeout instead of hanging the test.
+    let (tx, rx) = channel();
+    let replay_dispatcher = dispatcher.clone();
+    thread::spawn(move || {
+        replay_dispatcher.process_pending_payloads();
+        let _ = tx.send(());
+    });
+    rx.recv_timeout(Duration::from_secs(10))
+        .expect("process_pending_payloads blocked on an unsubscribed attachment payload");
+
+    assert!(
+        conn.get_pending_payloads().unwrap().is_empty(),
+        "Expected every queued attachment payload to be sent or dropped"
+    );
+    for (_server, mocks) in servers_and_mocks {
+        for mock in mocks {
+            mock.assert();
+        }
+    }
 }

@@ -21,7 +21,7 @@ use std::sync::LazyLock;
 use clarity::types::Address;
 use clarity::vm::analysis::RuntimeCheckErrorKind;
 use clarity::vm::clarity::{ClarityError, TransactionConnection};
-use clarity::vm::contexts::ExecutionState;
+use clarity::vm::contexts::{CalleeFilter, ExecutionState};
 use clarity::vm::costs::LimitedCostTracker;
 use clarity::vm::database::{ClarityDatabase, NULL_BURN_STATE_DB, NULL_HEADER_DB};
 use clarity::vm::errors::{ClarityEvalError, VmExecutionError};
@@ -30,14 +30,10 @@ use clarity::vm::representations::ContractName;
 use clarity::vm::types::{
     PrincipalData, QualifiedContractIdentifier, StandardPrincipalData, TupleData, Value,
 };
-use clarity::vm::SymbolicExpression;
-use lazy_static::lazy_static;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::chainstate::{StacksAddress, StacksBlockId};
 use stacks_common::util::hash::{hex_bytes, to_hex};
-#[cfg(test)]
-use stacks_common::util::tests::TestFlag;
 
 use crate::burnchains::{Burnchain, PoxConstants};
 use crate::chainstate::burn::db::sortdb::SortitionDB;
@@ -65,11 +61,7 @@ pub const BOOT_CODE_COSTS_2_TESTNET: &str = std::include_str!("costs-2-testnet.c
 pub const BOOT_CODE_COST_VOTING_MAINNET: &str = std::include_str!("cost-voting.clar");
 pub const BOOT_CODE_BNS: &str = std::include_str!("bns.clar");
 pub const BOOT_CODE_GENESIS: &str = std::include_str!("genesis.clar");
-pub const POX_1_NAME: &str = "pox";
-pub const POX_2_NAME: &str = "pox-2";
-pub const POX_3_NAME: &str = "pox-3";
-pub const POX_4_NAME: &str = "pox-4";
-pub const POX_5_NAME: &str = "pox-5";
+pub use pox_locking::{POX_1_NAME, POX_2_NAME, POX_3_NAME, POX_4_NAME, POX_5_NAME};
 /// pox-5's flat minimum to participate as a stacker, mirroring
 /// `SIGNER_SET_MIN_USTX` in `pox-5.clar` (`u50000000000` = 50,000 STX).
 pub const POX_5_SIGNER_SET_MIN_USTX: u64 = 50_000_000_000;
@@ -174,44 +166,45 @@ pub const SIP_031_TESTNET_ADDR: LazyLock<StacksAddress> = LazyLock::new(|| {
     StacksAddress::from_string("ST1QCN9YMXMJPJ0Y5EMR627FCWDXQWT1CRK9CWN23").unwrap()
 });
 
-#[cfg(test)]
-pub static TEST_SIP_031_ADDR: LazyLock<TestFlag<Option<StacksAddress>>> =
-    LazyLock::new(TestFlag::default);
-
 pub mod docs;
 
-lazy_static! {
-    pub static ref BOOT_CODE_POX_MAINNET: String =
-        format!("{BOOT_CODE_POX_MAINNET_CONSTS}\n{BOOT_CODE_POX_BODY}");
-    pub static ref BOOT_CODE_POX_TESTNET: String =
-        format!("{BOOT_CODE_POX_TESTNET_CONSTS}\n{BOOT_CODE_POX_BODY}");
-    pub static ref POX_2_MAINNET_CODE: String =
-        format!("{BOOT_CODE_POX_MAINNET_CONSTS}\n{POX_2_BODY}");
-    pub static ref POX_2_TESTNET_CODE: String =
-        format!("{BOOT_CODE_POX_TESTNET_CONSTS}\n{POX_2_BODY}");
-    pub static ref POX_3_MAINNET_CODE: String =
-        format!("{BOOT_CODE_POX_MAINNET_CONSTS}\n{POX_3_BODY}");
-    pub static ref POX_3_TESTNET_CODE: String =
-        format!("{BOOT_CODE_POX_TESTNET_CONSTS}\n{POX_3_BODY}");
-    pub static ref POX_4_CODE: String = POX_4_BODY.to_string();
-    pub static ref BOOT_CODE_COST_VOTING_TESTNET: String = make_testnet_cost_voting();
-    pub static ref STACKS_BOOT_CODE_MAINNET: [(&'static str, &'static str); 6] = [
-        ("pox", &BOOT_CODE_POX_MAINNET),
-        ("lockup", BOOT_CODE_LOCKUP),
-        ("costs", BOOT_CODE_COSTS),
-        ("cost-voting", BOOT_CODE_COST_VOTING_MAINNET),
-        ("bns", BOOT_CODE_BNS),
-        ("genesis", BOOT_CODE_GENESIS),
-    ];
-    pub static ref STACKS_BOOT_CODE_TESTNET: [(&'static str, &'static str); 6] = [
-        ("pox", &BOOT_CODE_POX_TESTNET),
-        ("lockup", BOOT_CODE_LOCKUP),
-        ("costs", BOOT_CODE_COSTS),
-        ("cost-voting", &BOOT_CODE_COST_VOTING_TESTNET),
-        ("bns", BOOT_CODE_BNS),
-        ("genesis", BOOT_CODE_GENESIS),
-    ];
-}
+pub static BOOT_CODE_POX_MAINNET: LazyLock<String> =
+    LazyLock::new(|| format!("{BOOT_CODE_POX_MAINNET_CONSTS}\n{BOOT_CODE_POX_BODY}"));
+pub static BOOT_CODE_POX_TESTNET: LazyLock<String> =
+    LazyLock::new(|| format!("{BOOT_CODE_POX_TESTNET_CONSTS}\n{BOOT_CODE_POX_BODY}"));
+pub static POX_2_MAINNET_CODE: LazyLock<String> =
+    LazyLock::new(|| format!("{BOOT_CODE_POX_MAINNET_CONSTS}\n{POX_2_BODY}"));
+pub static POX_2_TESTNET_CODE: LazyLock<String> =
+    LazyLock::new(|| format!("{BOOT_CODE_POX_TESTNET_CONSTS}\n{POX_2_BODY}"));
+pub static POX_3_MAINNET_CODE: LazyLock<String> =
+    LazyLock::new(|| format!("{BOOT_CODE_POX_MAINNET_CONSTS}\n{POX_3_BODY}"));
+pub static POX_3_TESTNET_CODE: LazyLock<String> =
+    LazyLock::new(|| format!("{BOOT_CODE_POX_TESTNET_CONSTS}\n{POX_3_BODY}"));
+pub static POX_4_CODE: LazyLock<String> = LazyLock::new(|| POX_4_BODY.to_string());
+pub static BOOT_CODE_COST_VOTING_TESTNET: LazyLock<String> =
+    LazyLock::new(make_testnet_cost_voting);
+pub static STACKS_BOOT_CODE_MAINNET: LazyLock<[(&'static str, &'static str); 6]> =
+    LazyLock::new(|| {
+        [
+            ("pox", &BOOT_CODE_POX_MAINNET),
+            ("lockup", BOOT_CODE_LOCKUP),
+            ("costs", BOOT_CODE_COSTS),
+            ("cost-voting", BOOT_CODE_COST_VOTING_MAINNET),
+            ("bns", BOOT_CODE_BNS),
+            ("genesis", BOOT_CODE_GENESIS),
+        ]
+    });
+pub static STACKS_BOOT_CODE_TESTNET: LazyLock<[(&'static str, &'static str); 6]> =
+    LazyLock::new(|| {
+        [
+            ("pox", &BOOT_CODE_POX_TESTNET),
+            ("lockup", BOOT_CODE_LOCKUP),
+            ("costs", BOOT_CODE_COSTS),
+            ("cost-voting", &BOOT_CODE_COST_VOTING_TESTNET),
+            ("bns", BOOT_CODE_BNS),
+            ("genesis", BOOT_CODE_GENESIS),
+        ]
+    });
 
 fn make_testnet_cost_voting() -> String {
     BOOT_CODE_COST_VOTING_MAINNET
@@ -227,18 +220,6 @@ fn make_testnet_cost_voting() -> String {
         )
 }
 
-#[cfg(test)]
-pub fn get_sip_031_recipient_addr(is_mainnet: bool) -> StacksAddress {
-    if is_mainnet {
-        SIP_031_MAINNET_ADDR.clone()
-    } else {
-        TEST_SIP_031_ADDR
-            .get()
-            .unwrap_or(SIP_031_TESTNET_ADDR.clone())
-    }
-}
-
-#[cfg(not(test))]
 pub fn get_sip_031_recipient_addr(is_mainnet: bool) -> StacksAddress {
     if is_mainnet {
         SIP_031_MAINNET_ADDR.clone()
@@ -249,8 +230,8 @@ pub fn get_sip_031_recipient_addr(is_mainnet: bool) -> StacksAddress {
 
 /// Generate the contract body for the SIP-031 contract.
 ///
-/// When on mainnet, only the constant [SIP_031_MAINNET_ADDR] is used.
-/// Otherwise, on testnet, you can provide a configurable address.
+/// Uses [`SIP_031_MAINNET_ADDR``] or [`SIP_031_TESTNET_ADDR`] as
+/// the recipient, depending on `is_mainnet`.
 pub fn make_sip_031_body(is_mainnet: bool) -> String {
     let addr = get_sip_031_recipient_addr(is_mainnet).to_string();
 
@@ -314,23 +295,7 @@ pub struct RawRewardSetEntry {
     pub signer: Option<[u8; SIGNERS_PK_LEN]>,
 }
 
-define_named_enum!(
-    /// This enum captures the names of the PoX contracts by version.
-    // This should deprecate the const values `POX_version_NAME`, but
-    // that is the kind of refactor that should be in its own PR.
-    // Having an enum here is useful for a bunch of reasons, but chiefly:
-    //   * we'll be able to add an Ord implementation, so that we can
-    //     do much easier version checks
-    //   * static enforcement of matches
-    #[derive(PartialOrd, Ord)]
-    PoxVersions {
-        Pox1("pox"),
-        Pox2("pox-2"),
-        Pox3("pox-3"),
-        Pox4("pox-4"),
-        Pox5("pox-5"),
-    }
-);
+pub use pox_locking::PoxVersions;
 
 #[derive(Debug, PartialEq, Clone, Serialize, Deserialize)]
 pub struct PoxStartCycleInfo {
@@ -845,14 +810,11 @@ impl StacksChainState {
                                     invoke_ctx,
                                     &pox_contract,
                                     "handle-unlock",
-                                    &[
-                                        SymbolicExpression::atom_value(principal.clone().into()),
-                                        SymbolicExpression::atom_value(Value::UInt(*amount_locked)),
-                                        SymbolicExpression::atom_value(Value::UInt(
-                                            cycle_number.into(),
-                                        )),
+                                    vec![
+                                        principal.clone().into(),
+                                        Value::UInt(*amount_locked),
+                                        Value::UInt(cycle_number.into()),
                                     ],
-                                    false,
                                 )
                             },
                         )
@@ -960,8 +922,8 @@ impl StacksChainState {
                                     invoke_ctx,
                                     &contract_identifier,
                                     function,
-                                    &[SymbolicExpression::atom_value(Value::UInt(reward_cycle))],
-                                    true,
+                                    vec![Value::UInt(reward_cycle)],
+                                    CalleeFilter::ReadOnly,
                                 )
                                 .map_err(ClarityEvalError::from)
                         },
@@ -6295,14 +6257,6 @@ pub mod test {
         assert_eq!(
             get_sip_031_recipient_addr(false),
             SIP_031_TESTNET_ADDR.clone()
-        );
-
-        let transient = StacksAddress::from(StandardPrincipalData::transient().clone());
-        TEST_SIP_031_ADDR.set(Some(transient.clone()));
-        assert_eq!(get_sip_031_recipient_addr(false), transient.clone());
-        assert_eq!(
-            get_sip_031_recipient_addr(true),
-            SIP_031_MAINNET_ADDR.clone()
         );
     }
 

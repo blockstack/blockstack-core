@@ -24,6 +24,7 @@ use blockstack_lib::net::api::get_tenures_fork_info::{
     TenureForkingInfo, RPC_TENURE_FORKING_INFO_PATH,
 };
 use blockstack_lib::net::api::getaccount::AccountEntryResponse;
+use blockstack_lib::net::api::getblockview::BlockViewInfo;
 use blockstack_lib::net::api::getpoxinfo::RPCPoxInfoData;
 use blockstack_lib::net::api::getsortition::{SortitionInfo, RPC_SORTITION_INFO_PATH};
 use blockstack_lib::net::api::getstackers::GetStackersResponse;
@@ -40,13 +41,14 @@ use serde_json::json;
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::consts::CHAIN_ID_MAINNET;
 use stacks_common::types::chainstate::{
-    BurnchainHeaderHash, ConsensusHash, StacksAddress, StacksPrivateKey, StacksPublicKey,
+    BurnchainHeaderHash, ConsensusHash, StacksAddress, StacksBlockId, StacksPrivateKey,
+    StacksPublicKey,
 };
 use stacks_common::types::StacksEpochId;
 use stacks_common::{debug, warn};
 
 use super::SignerSlotID;
-use crate::client::{retry_with_exponential_backoff, ClientError};
+use crate::client::{retry_with_exponential_backoff, ClientError, RetryError};
 use crate::config::GlobalConfig;
 use crate::runloop::{PoxGeometry, RewardCycleInfo};
 
@@ -157,6 +159,27 @@ impl StacksClient {
         &self.stacks_address
     }
 
+    /// Get the burnchain views `block_id` hangs from, and whether a burnchain fork has since
+    /// orphaned either of them.
+    ///
+    /// The burn view is derived while the node processes a block and is not carried in the
+    /// header, so this is the only way to learn it for a block we did not build ourselves. A
+    /// [`ClientError::RequestFailure`] with [`reqwest::StatusCode::NOT_FOUND`] means the node
+    /// has no record of the block, which is no evidence either way.
+    pub fn get_block_view(&self, block_id: &StacksBlockId) -> Result<BlockViewInfo, ClientError> {
+        debug!("StacksClient: Getting block view";
+            "block_id" => %block_id,
+        );
+        let response = self
+            .stacks_node_client
+            .get(self.block_view_path(block_id))
+            .send()?;
+        if !response.status().is_success() {
+            return Err(ClientError::RequestFailure(response.status()));
+        }
+        Ok(response.json()?)
+    }
+
     /// Get the header of the highest known block in the given tenure
     pub fn get_tenure_tip(
         &self,
@@ -170,7 +193,10 @@ impl StacksClient {
                 .get(self.tenure_tip_path(tenure_id))
                 .send()
                 .map_err(|e| {
-                    warn!("Signer failed to request latest sortition"; "err" => ?e);
+                    warn!("Signer failed to request tenure tip";
+                        "consensus_hash" => %tenure_id,
+                        "err" => ?e,
+                    );
                     e
                 })
         };
@@ -299,7 +325,7 @@ impl StacksClient {
                 .header(AUTHORIZATION, self.auth_password.clone())
                 .json(&block_proposal)
                 .send()
-                .map_err(backoff::Error::transient)
+                .map_err(RetryError::transient)
         };
 
         let response = retry_with_exponential_backoff(send_request)?;
@@ -372,7 +398,7 @@ impl StacksClient {
             self.stacks_node_client
                 .get(&path)
                 .send()
-                .map_err(backoff::Error::transient)
+                .map_err(RetryError::transient)
         };
         let response = retry_with_exponential_backoff(send_request)?;
         timer.stop_and_record();
@@ -475,7 +501,7 @@ impl StacksClient {
             self.stacks_node_client
                 .get(self.core_info_path())
                 .send()
-                .map_err(backoff::Error::transient)
+                .map_err(RetryError::transient)
         };
         let response = retry_with_exponential_backoff(send_request)?;
         timer.stop_and_record();
@@ -512,23 +538,21 @@ impl StacksClient {
                 .stacks_node_client
                 .get(self.reward_set_path(reward_cycle))
                 .send()
-                .map_err(|e| backoff::Error::transient(e.into()))?;
+                .map_err(|e| RetryError::transient(e.into()))?;
             let status = response.status();
             if status.is_success() {
                 return response.json().map_err(|e| {
                     warn!("Failed to parse the GetStackers response: {e}");
-                    backoff::Error::permanent(e.into())
+                    RetryError::permanent(e.into())
                 });
             }
             let error_data = response.json::<GetStackersErrorResp>().map_err(|e| {
                 warn!("Failed to parse the GetStackers error response: {e}");
-                backoff::Error::permanent(e.into())
+                RetryError::permanent(e.into())
             })?;
 
             warn!("Got error response ({status}): {}", error_data.err_msg);
-            Err(backoff::Error::permanent(ClientError::RequestFailure(
-                status,
-            )))
+            Err(RetryError::permanent(ClientError::RequestFailure(status)))
         };
         let stackers_response =
             retry_with_exponential_backoff::<_, ClientError, GetStackersResponse>(send_request)?;
@@ -545,7 +569,7 @@ impl StacksClient {
             self.stacks_node_client
                 .get(self.pox_path())
                 .send()
-                .map_err(backoff::Error::transient)
+                .map_err(RetryError::transient)
         };
         let response = retry_with_exponential_backoff(send_request)?;
         timer.stop_and_record();
@@ -596,7 +620,7 @@ impl StacksClient {
             self.stacks_node_client
                 .get(self.accounts_path(address))
                 .send()
-                .map_err(backoff::Error::transient)
+                .map_err(RetryError::transient)
         };
         let response = retry_with_exponential_backoff(send_request)?;
         timer.stop_and_record();
@@ -628,14 +652,14 @@ impl StacksClient {
                 .send()
                 .map_err(|e| {
                     debug!("Failed to submit block to the Stacks node: {e:?}");
-                    backoff::Error::transient(ClientError::from(e))
+                    RetryError::transient(ClientError::from(e))
                 })?;
             if !response.status().is_success() {
                 warn!(
                     "Failed to post block to stacks-node, will retry until limit reached";
                     "http_status" => %response.status(),
                 );
-                return Err(backoff::Error::transient(ClientError::RequestFailure(
+                return Err(RetryError::transient(ClientError::RequestFailure(
                     response.status(),
                 )));
             }
@@ -760,6 +784,10 @@ impl StacksClient {
 
     fn reward_set_path(&self, reward_cycle: u64) -> String {
         format!("{}/v3/stacker_set/{reward_cycle}", self.http_origin)
+    }
+
+    fn block_view_path(&self, block_id: &StacksBlockId) -> String {
+        format!("{}/v3/blocks/{block_id}/view", self.http_origin)
     }
 
     fn tenure_tip_path(&self, consensus_hash: &ConsensusHash) -> String {

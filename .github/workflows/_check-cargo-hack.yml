@@ -28,7 +28,6 @@ jobs:
       - name: Checkout
         uses: $/.github/wrappers/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
           persist-credentials: false
 
       # Setup the rust toolchain for specified target
@@ -72,7 +71,6 @@ jobs:
       - name: Checkout
         uses: $/.github/wrappers/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
           persist-credentials: false
 
       # Setup the rust toolchain for specified target
@@ -98,6 +96,7 @@ jobs:
             -p clarity-types \
             -p stacks-common \
             -p stacks-codec \
+            -p stacks-abi \
             -p stacks-transactions \
             --each-feature \
             --no-dev-deps \
@@ -128,7 +127,6 @@ jobs:
       - name: Checkout
         uses: $/.github/wrappers/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
           persist-credentials: false
 
       # Setup the rust toolchain using repo config
@@ -148,5 +146,13 @@ jobs:
         run: |
           cargo check \
             --manifest-path stackslib/fuzz/Cargo.toml \
+            --bins \
+            --locked
+
+      # Fuzz check libsigner targets
+      - name: Check fuzz targets (libsigner)
+        run: |
+          cargo check \
+            --manifest-path libsigner/fuzz/Cargo.toml \
             --bins \
             --locked

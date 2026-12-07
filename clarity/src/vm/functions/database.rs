@@ -22,9 +22,11 @@ use stacks_common::types::StacksEpochId;
 use stacks_common::types::chainstate::StacksBlockId;
 
 use crate::vm::callables::DefineType;
-use crate::vm::contexts::{ExecutionState, InvocationContext};
+use crate::vm::contexts::{CalleeFilter, ExecutionState, InvocationContext};
 use crate::vm::costs::cost_functions::ClarityCostFunction;
-use crate::vm::costs::{CostTracker, MemoryConsumer, constants as cost_constants, runtime_cost};
+use crate::vm::costs::{
+    CostOverflowingMath, CostTracker, MemoryConsumer, constants as cost_constants, runtime_cost,
+};
 use crate::vm::errors::{
     RuntimeCheckErrorKind, RuntimeError, VmExecutionError, VmInternalError, check_argument_count,
     check_arguments_at_least,
@@ -82,9 +84,7 @@ pub fn special_contract_call(
     let mut rest_args = Vec::with_capacity(rest_args_len);
     for arg in rest_args_slice.iter() {
         let evaluated_arg = eval(arg, exec_state, invoke_ctx, context)?;
-        rest_args.push(SymbolicExpression::atom_value(
-            evaluated_arg.clone_with_cost(exec_state)?,
-        ));
+        rest_args.push(evaluated_arg.clone_with_cost(exec_state)?);
     }
 
     let (contract_identifier, type_returns_constraint) = match &args[0].expr {
@@ -160,16 +160,28 @@ pub fn special_contract_call(
                     if contract_to_check.is_explicitly_implementing_trait(&trait_identifier) {
                         (contract_identifier.clone(), None)
                     } else {
-                        // Load the contract that defines the trait.
-                        let contract_defining_trait = exec_state
-                            .global_context
-                            .database
-                            .get_contract(&trait_identifier.contract_identifier)
-                            .map_err(|_e| {
-                                RuntimeCheckErrorKind::NoSuchContract(
-                                    trait_identifier.contract_identifier.to_string(),
-                                )
-                            })?;
+                        // Load the contract that defines the trait. From Epoch 4.1, a trait
+                        // defined by the calling contract is read from its own context, which
+                        // is not yet stored while that contract deploys.
+                        let loaded_contract;
+                        let contract_defining_trait =
+                            if exec_state.epoch().supports_local_trait_lookup()
+                                && trait_identifier.contract_identifier
+                                    == invoke_ctx.contract_context.contract_identifier
+                            {
+                                invoke_ctx.contract_context
+                            } else {
+                                loaded_contract = exec_state
+                                    .global_context
+                                    .database
+                                    .get_contract(&trait_identifier.contract_identifier)
+                                    .map_err(|_e| {
+                                        RuntimeCheckErrorKind::NoSuchContract(
+                                            trait_identifier.contract_identifier.to_string(),
+                                        )
+                                    })?;
+                                &*loaded_contract
+                            };
 
                         // Retrieve the function that will be invoked
                         let function_to_check = contract_to_check
@@ -200,7 +212,7 @@ pub fn special_contract_call(
 
                         let expected_sig = function_to_check.check_trait_expectations(
                             exec_state.epoch(),
-                            &contract_defining_trait,
+                            contract_defining_trait,
                             &trait_identifier,
                         )?;
                         // Own the return type so the trait-defining contract is released here
@@ -228,8 +240,8 @@ pub fn special_contract_call(
         &nested_ctx,
         &contract_identifier,
         function_name,
-        &rest_args,
-        false,
+        rest_args,
+        CalleeFilter::PublicOrReadOnly,
     )?;
 
     // sanitize contract-call outputs in epochs >= 2.4
@@ -275,13 +287,13 @@ pub fn special_fetch_variable_v200(
             "No such data variable: {var_name}"
         )))?;
 
+    let epoch = *exec_state.epoch();
     runtime_cost(
         ClarityCostFunction::FetchVar,
         exec_state,
-        data_types.value_type.size()?,
+        data_types.value_type.charged_size(&epoch)?,
     )?;
 
-    let epoch = *exec_state.epoch();
     exec_state
         .global_context
         .database
@@ -320,7 +332,7 @@ pub fn special_fetch_variable_v205(
 
     let result_size = match &result {
         Ok(data) => data.serialized_byte_len,
-        Err(_e) => data_types.value_type.size()?.into(),
+        Err(_e) => data_types.value_type.charged_size(&epoch)?.into(),
     };
 
     runtime_cost(ClarityCostFunction::FetchVar, exec_state, result_size)?;
@@ -358,16 +370,16 @@ pub fn special_set_variable_v200(
             "No such data variable: {var_name}"
         )))?;
 
+    let epoch = *exec_state.epoch();
     runtime_cost(
         ClarityCostFunction::SetVar,
         exec_state,
-        data_types.value_type.size()?,
+        data_types.value_type.charged_size(&epoch)?,
     )?;
 
-    exec_state.add_memory(value.as_ref().get_memory_use()?)?;
+    exec_state.add_memory(value.as_ref().get_memory_use(&epoch)?)?;
 
     let value = value.clone_with_cost(exec_state)?;
-    let epoch = *exec_state.epoch();
     exec_state
         .global_context
         .database
@@ -416,7 +428,7 @@ pub fn special_set_variable_v205(
 
     let result_size = match &result {
         Ok(data) => data.serialized_byte_len,
-        Err(_e) => data_types.value_type.size()?.into(),
+        Err(_e) => data_types.value_type.charged_size(&epoch)?.into(),
     };
 
     runtime_cost(ClarityCostFunction::SetVar, exec_state, result_size)?;
@@ -450,13 +462,14 @@ pub fn special_fetch_entry_v200(
             "No such map: {map_name}"
         )))?;
 
+    let epoch = *exec_state.epoch();
     runtime_cost(
         ClarityCostFunction::FetchEntry,
         exec_state,
-        data_types.value_type.size()? + data_types.key_type.size()?,
+        u64::from(data_types.value_type.charged_size(&epoch)?)
+            .cost_overflow_add(u64::from(data_types.key_type.charged_size(&epoch)?))?,
     )?;
 
-    let epoch = *exec_state.epoch();
     exec_state.global_context.database.fetch_entry(
         contract,
         map_name,
@@ -503,7 +516,8 @@ pub fn special_fetch_entry_v205(
 
     let result_size = match &result {
         Ok(data) => data.serialized_byte_len,
-        Err(_e) => (data_types.value_type.size()? + data_types.key_type.size()?).into(),
+        Err(_e) => u64::from(data_types.value_type.charged_size(&epoch)?)
+            .cost_overflow_add(u64::from(data_types.key_type.charged_size(&epoch)?))?,
     };
 
     runtime_cost(ClarityCostFunction::FetchEntry, exec_state, result_size)?;
@@ -582,18 +596,19 @@ pub fn special_set_entry_v200(
             "No such map: {map_name}"
         )))?;
 
+    let epoch = *exec_state.epoch();
     runtime_cost(
         ClarityCostFunction::SetEntry,
         exec_state,
-        data_types.value_type.size()? + data_types.key_type.size()?,
+        u64::from(data_types.value_type.charged_size(&epoch)?)
+            .cost_overflow_add(u64::from(data_types.key_type.charged_size(&epoch)?))?,
     )?;
 
-    exec_state.add_memory(key.as_ref().get_memory_use()?)?;
-    exec_state.add_memory(value.as_ref().get_memory_use()?)?;
+    exec_state.add_memory(key.as_ref().get_memory_use(&epoch)?)?;
+    exec_state.add_memory(value.as_ref().get_memory_use(&epoch)?)?;
 
     let key = key.clone_with_cost(exec_state)?;
     let value = value.clone_with_cost(exec_state)?;
-    let epoch = *exec_state.epoch();
     exec_state
         .global_context
         .database
@@ -645,7 +660,8 @@ pub fn special_set_entry_v205(
 
     let result_size = match &result {
         Ok(data) => data.serialized_byte_len,
-        Err(_e) => (data_types.value_type.size()? + data_types.key_type.size()?).into(),
+        Err(_e) => u64::from(data_types.value_type.charged_size(&epoch)?)
+            .cost_overflow_add(u64::from(data_types.key_type.charged_size(&epoch)?))?,
     };
 
     runtime_cost(ClarityCostFunction::SetEntry, exec_state, result_size)?;
@@ -687,16 +703,16 @@ pub fn special_insert_entry_v200(
             "No such map: {map_name}"
         )))?;
 
+    let epoch = *exec_state.epoch();
     runtime_cost(
         ClarityCostFunction::SetEntry,
         exec_state,
-        data_types.value_type.size()? + data_types.key_type.size()?,
+        u64::from(data_types.value_type.charged_size(&epoch)?)
+            .cost_overflow_add(u64::from(data_types.key_type.charged_size(&epoch)?))?,
     )?;
 
-    exec_state.add_memory(key.as_ref().get_memory_use()?)?;
-    exec_state.add_memory(value.as_ref().get_memory_use()?)?;
-
-    let epoch = *exec_state.epoch();
+    exec_state.add_memory(key.as_ref().get_memory_use(&epoch)?)?;
+    exec_state.add_memory(value.as_ref().get_memory_use(&epoch)?)?;
 
     let key = key.clone_with_cost(exec_state)?;
     let value = value.clone_with_cost(exec_state)?;
@@ -751,7 +767,8 @@ pub fn special_insert_entry_v205(
 
     let result_size = match &result {
         Ok(data) => data.serialized_byte_len,
-        Err(_e) => (data_types.value_type.size()? + data_types.key_type.size()?).into(),
+        Err(_e) => u64::from(data_types.value_type.charged_size(&epoch)?)
+            .cost_overflow_add(u64::from(data_types.key_type.charged_size(&epoch)?))?,
     };
 
     runtime_cost(ClarityCostFunction::SetEntry, exec_state, result_size)?;
@@ -791,15 +808,15 @@ pub fn special_delete_entry_v200(
             "No such map: {map_name}"
         )))?;
 
+    let epoch = *exec_state.epoch();
     runtime_cost(
         ClarityCostFunction::SetEntry,
         exec_state,
-        data_types.key_type.size()?,
+        data_types.key_type.charged_size(&epoch)?,
     )?;
 
-    exec_state.add_memory(key.as_ref().get_memory_use()?)?;
+    exec_state.add_memory(key.as_ref().get_memory_use(&epoch)?)?;
 
-    let epoch = *exec_state.epoch();
     exec_state
         .global_context
         .database
@@ -850,7 +867,7 @@ pub fn special_delete_entry_v205(
 
     let result_size = match &result {
         Ok(data) => data.serialized_byte_len,
-        Err(_e) => data_types.key_type.size()?.into(),
+        Err(_e) => data_types.key_type.charged_size(&epoch)?.into(),
     };
 
     runtime_cost(ClarityCostFunction::SetEntry, exec_state, result_size)?;

@@ -33,7 +33,6 @@ jobs:
       - name: Checkout the latest code
         uses: $/.github/wrappers/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
           persist-credentials: false
 
       # Set up the Rust toolchain for the Wasm target.
@@ -60,4 +59,8 @@ jobs:
       # Add crates here once they contain `#[wasm_bindgen_test]` tests.
       - name: Run Wasm tests (stacks-codec)
         working-directory: stacks-codec
+        run: wasm-pack test --node --features wasm-web
+
+      - name: Run Wasm tests (stacks-abi)
+        working-directory: crates/stacks-abi
         run: wasm-pack test --node --features wasm-web

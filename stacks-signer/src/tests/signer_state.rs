@@ -14,8 +14,10 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::collections::HashMap;
 use std::fs;
+use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 use blockstack_lib::chainstate::nakamoto::NakamotoBlockHeader;
@@ -41,7 +43,7 @@ use stacks_common::function_name;
 use crate::chainstate::{ProposalEvalConfig, SignerChainstateError, SortitionData};
 use crate::client::tests::{
     build_get_peer_info_response, build_get_tenure_tip_response, mock_server_from_config,
-    write_response, MockServerClient,
+    write_response, write_routed_responses_nonblocking, MockServerClient,
 };
 use crate::client::StacksClient;
 use crate::config::GlobalConfig;
@@ -51,13 +53,70 @@ use crate::v0::signer_state::{
     LocalStateMachine, NewBurnBlock, PendingRetryBackoff, StateMachineUpdate,
 };
 
+mod delayed_burn_block_events;
+
+/// A winning sortition as the node reports it for `view`'s tenure
+fn sortition_info(view: &StateMachineUpdateMinerState) -> SortitionInfo {
+    let StateMachineUpdateMinerState::ActiveMiner {
+        current_miner_pkh,
+        tenure_id,
+        parent_tenure_id,
+        ..
+    } = view
+    else {
+        panic!("Expected an active miner view");
+    };
+    SortitionInfo {
+        canonical: Some(true),
+        burn_block_hash: BurnchainHeaderHash([0; 32]),
+        burn_block_height: 0,
+        burn_header_timestamp: 0,
+        sortition_id: SortitionId([0; 32]),
+        parent_sortition_id: SortitionId([0; 32]),
+        consensus_hash: tenure_id.clone(),
+        was_sortition: true,
+        miner_pk_hash160: Some(current_miner_pkh.clone()),
+        last_sortition_ch: Some(ConsensusHash([0xee; 20])),
+        committed_block_hash: None,
+        vrf_seed: None,
+        stacks_parent_ch: Some(parent_tenure_id.clone()),
+    }
+}
+
+/// Serve the node RPCs `capitulate_miner_view` makes: `current` and `last` as the node's current
+/// and last sortitions, a canonical stacks tip in `stacks_tip_ch`, and `tenure_tip` as every
+/// tenure's tip. Stop the server by setting the returned flag.
+fn serve_capitulation_rpcs(
+    server: TcpListener,
+    current: &StateMachineUpdateMinerState,
+    last: &StateMachineUpdateMinerState,
+    stacks_tip_ch: &ConsensusHash,
+    tenure_tip: String,
+) -> (Arc<AtomicBool>, JoinHandle<()>) {
+    let sortitions =
+        serde_json::to_string(&[sortition_info(current), sortition_info(last)]).unwrap();
+    let (_, mut peer_info) = build_get_peer_info_response(None, None);
+    peer_info.stacks_tip_consensus_hash = stacks_tip_ch.clone();
+    let peer_info = serde_json::to_string(&peer_info).unwrap();
+    let routes = vec![
+        (
+            "/v3/sortitions/latest_and_last",
+            format!("HTTP/1.1 200 OK\n\n{sortitions}"),
+        ),
+        ("/v2/info", format!("HTTP/1.1 200 OK\n\n{peer_info}")),
+        ("/v3/tenures/tip_metadata/", tenure_tip),
+    ];
+    let exit = Arc::new(AtomicBool::new(false));
+    let exit_clone = exit.clone();
+    let handle = std::thread::spawn(move || {
+        write_routed_responses_nonblocking(&server, &routes, exit_clone)
+    });
+    (exit, handle)
+}
+
 #[test]
 fn check_capitulate_miner_view() {
-    let MockServerClient {
-        mut server,
-        client,
-        config,
-    } = MockServerClient::new();
+    let MockServerClient { server, client, .. } = MockServerClient::new();
 
     let mut address_weights = HashMap::new();
     address_weights.insert(client.get_signer_address().clone(), 10);
@@ -166,7 +225,7 @@ fn check_capitulate_miner_view() {
     )
     .unwrap();
     let (mut block_info_1, _block_proposal) = create_block_override(|b| {
-        b.block.header.consensus_hash = old_miner_tenure_id;
+        b.block.header.consensus_hash = old_miner_tenure_id.clone();
         b.block.header.miner_signature = MessageSignature([0x02; 65]);
         b.block.header.chain_length = 1;
         b.burn_height = burn_block_height.saturating_sub(1);
@@ -203,6 +262,36 @@ fn check_capitulate_miner_view() {
     {
         global_eval.insert_update(address, new_update.clone());
     }
+    let anchored_header = StacksBlockHeaderTypes::Nakamoto(NakamotoBlockHeader {
+        version: 1,
+        chain_length: parent_tenure_last_block_height,
+        burn_spent: 0,
+        consensus_hash: parent_tenure_id.clone(),
+        parent_block_id: parent_tenure_last_block,
+        tx_merkle_root: Sha512Trunc256Sum([0u8; 32]),
+        state_index_root: TrieHash([0u8; 32]),
+        timestamp: 0,
+        miner_signature: MessageSignature([0u8; 65]),
+        signer_signature: vec![],
+        pox_treatment: BitVec::ones(1).unwrap(),
+        problematic_txs: vec![],
+    });
+
+    let expected_result = BlockHeaderWithMetadata {
+        anchored_header,
+        burn_view: Some(parent_tenure_id.clone()),
+    };
+
+    let to_send = build_get_tenure_tip_response(&expected_result);
+    // The node's current sortition is the new miner's, and its tip is still in the old miner's
+    let (exit, server_thread) = serve_capitulation_rpcs(
+        server,
+        &new_miner,
+        &old_miner,
+        &old_miner_tenure_id,
+        to_send,
+    );
+
     // Miner view should be None as we can't find consensus on a single miner
     assert!(
         local_state_machine
@@ -256,33 +345,9 @@ fn check_capitulate_miner_view() {
         );
     });
 
-    let anchored_header = StacksBlockHeaderTypes::Nakamoto(NakamotoBlockHeader {
-        version: 1,
-        chain_length: parent_tenure_last_block_height,
-        burn_spent: 0,
-        consensus_hash: parent_tenure_id.clone(),
-        parent_block_id: parent_tenure_last_block,
-        tx_merkle_root: Sha512Trunc256Sum([0u8; 32]),
-        state_index_root: TrieHash([0u8; 32]),
-        timestamp: 0,
-        miner_signature: MessageSignature([0u8; 65]),
-        signer_signature: vec![],
-        pox_treatment: BitVec::ones(1).unwrap(),
-        problematic_txs: vec![],
-    });
-
-    let expected_result = BlockHeaderWithMetadata {
-        anchored_header,
-        burn_view: Some(parent_tenure_id),
-    };
-
-    let to_send = build_get_tenure_tip_response(&expected_result);
-    for _ in 0..2 {
-        crate::client::tests::write_response(server, to_send.as_bytes());
-        server = crate::client::tests::mock_server_from_config(&config);
-    }
-    crate::client::tests::write_response(server, to_send.as_bytes());
     h.join().unwrap();
+    exit.store(true, Ordering::SeqCst);
+    server_thread.join().unwrap();
 }
 
 // This test demonstrates the scenario where:
@@ -450,6 +515,7 @@ fn check_capitulate_with_local_timeout() {
     };
 
     let mut local_state_machine = LocalStateMachine::Initialized(signer_state_machine);
+    let other_signers_miner_view = other_signers_miner.clone();
 
     let h = std::thread::spawn(move || {
         // Call capitulate_miner_view with a short timeout (10 seconds)
@@ -498,9 +564,17 @@ fn check_capitulate_with_local_timeout() {
     };
 
     let to_send = build_get_tenure_tip_response(&node_response);
-    crate::client::tests::write_response(server, to_send.as_bytes());
+    let (exit, server_thread) = serve_capitulation_rpcs(
+        server,
+        &other_signers_miner_view,
+        &local_miner,
+        &local_miner_tenure_id,
+        to_send,
+    );
 
     h.join().unwrap();
+    exit.store(true, Ordering::SeqCst);
+    server_thread.join().unwrap();
 }
 
 // This test demonstrates the scenario where:
@@ -513,11 +587,7 @@ fn check_capitulate_with_local_timeout() {
 //    globally accepted blocks, no capitulation is needed (local view matches node)
 #[test]
 fn check_capitulate_split_view_node_at_lower_height() {
-    let MockServerClient {
-        mut server,
-        client,
-        config,
-    } = MockServerClient::new();
+    let MockServerClient { server, client, .. } = MockServerClient::new();
 
     let active_signer_protocol_version = 0;
     let local_supported_signer_protocol_version = 0;
@@ -639,6 +709,7 @@ fn check_capitulate_split_view_node_at_lower_height() {
         active_signer_protocol_version,
     };
     let mut local_state_machine = LocalStateMachine::Initialized(signer_state_machine);
+    let other_miner_view = other_miner.clone();
 
     let h = std::thread::spawn(move || {
         let result = local_state_machine.capitulate_miner_view(
@@ -676,15 +747,18 @@ fn check_capitulate_split_view_node_at_lower_height() {
         burn_view: Some(parent_tenure_id),
     };
 
-    // First response to get the tenure tip
     let to_send = build_get_tenure_tip_response(&expected_result);
-    crate::client::tests::write_response(server, to_send.as_bytes());
-
-    server = crate::client::tests::mock_server_from_config(&config);
-    // Second response to get the tenure tip
-    crate::client::tests::write_response(server, to_send.as_bytes());
+    let (exit, server_thread) = serve_capitulation_rpcs(
+        server,
+        &other_miner_view,
+        &local_miner,
+        &local_miner_tenure_id,
+        to_send,
+    );
 
     h.join().unwrap();
+    exit.store(true, Ordering::SeqCst);
+    server_thread.join().unwrap();
 }
 
 // This test demonstrates the scenario where:
@@ -701,11 +775,7 @@ fn check_capitulate_split_view_node_at_lower_height() {
 // 8. The local signer capitulates to the other signers' miner view at height N+1
 #[test]
 fn check_capitulate_split_view_node_at_higher_height() {
-    let MockServerClient {
-        mut server,
-        client,
-        config,
-    } = MockServerClient::new();
+    let MockServerClient { server, client, .. } = MockServerClient::new();
 
     let active_signer_protocol_version = 0;
     let local_supported_signer_protocol_version = 0;
@@ -825,6 +895,7 @@ fn check_capitulate_split_view_node_at_higher_height() {
         active_signer_protocol_version,
     };
     let mut local_state_machine = LocalStateMachine::Initialized(signer_state_machine);
+    let other_miner_view = other_miner.clone();
 
     let h = std::thread::spawn(move || {
         let result = local_state_machine.capitulate_miner_view(
@@ -858,15 +929,18 @@ fn check_capitulate_split_view_node_at_higher_height() {
         burn_view: Some(parent_tenure_id),
     };
 
-    // First response to get the tenure tip
     let to_send = build_get_tenure_tip_response(&expected_result);
-    crate::client::tests::write_response(server, to_send.as_bytes());
-
-    server = crate::client::tests::mock_server_from_config(&config);
-    // Second response to get the tenure tip
-    crate::client::tests::write_response(server, to_send.as_bytes());
+    let (exit, server_thread) = serve_capitulation_rpcs(
+        server,
+        &other_miner_view,
+        &local_miner,
+        &local_miner_tenure_id,
+        to_send,
+    );
 
     h.join().unwrap();
+    exit.store(true, Ordering::SeqCst);
+    server_thread.join().unwrap();
 }
 
 #[test]
@@ -1015,6 +1089,21 @@ fn check_capitulate_viewpoint_time_guards() {
     );
 }
 
+/// Proposal evaluation settings shared by signer-state tests.
+fn test_proposal_eval_config() -> ProposalEvalConfig {
+    ProposalEvalConfig {
+        first_proposal_burn_block_timing: Duration::from_secs(30),
+        block_proposal_timeout: Duration::from_secs(5),
+        tenure_last_block_proposal_timeout: Duration::from_secs(30),
+        pre_commit_exclusivity_timeout: Duration::ZERO,
+        tenure_idle_timeout: Duration::from_secs(300),
+        tenure_idle_timeout_buffer: Duration::from_secs(2),
+        reorg_attempts_activity_timeout: Duration::from_secs(3),
+        proposal_wait_for_parent_time: Duration::from_secs(0),
+        read_count_idle_timeout: Duration::from_secs(12000),
+    }
+}
+
 #[test]
 fn check_miner_inactivity_timeout() {
     let config = GlobalConfig::load_from_file("./src/tests/conf/signer-0.toml").unwrap();
@@ -1026,16 +1115,7 @@ fn check_miner_inactivity_timeout() {
     fs::create_dir_all(signer_db_dir).unwrap();
     let mut signer_db = SignerDb::new(signer_db_path).unwrap();
 
-    let mut proposal_config = ProposalEvalConfig {
-        first_proposal_burn_block_timing: Duration::from_secs(30),
-        block_proposal_timeout: Duration::from_secs(5),
-        tenure_last_block_proposal_timeout: Duration::from_secs(30),
-        tenure_idle_timeout: Duration::from_secs(300),
-        tenure_idle_timeout_buffer: Duration::from_secs(2),
-        reorg_attempts_activity_timeout: Duration::from_secs(3),
-        proposal_wait_for_parent_time: Duration::from_secs(0),
-        read_count_idle_timeout: Duration::from_secs(12000),
-    };
+    let mut proposal_config = test_proposal_eval_config();
 
     let block_sk = StacksPrivateKey::from_seed(&[0, 1]);
     let block_pk = StacksPublicKey::from_private(&block_sk);
@@ -1076,6 +1156,7 @@ fn check_miner_inactivity_timeout() {
         .unwrap();
 
     let cur = SortitionInfo {
+        canonical: Some(true),
         burn_block_hash: cur_sortition.burn_block_hash.clone(),
         burn_block_height: burn_height,
         burn_header_timestamp: cur_sortition.burn_header_timestamp,
@@ -1090,6 +1171,7 @@ fn check_miner_inactivity_timeout() {
         stacks_parent_ch: Some(last_sortition.parent_tenure_id.clone()),
     };
     let last = SortitionInfo {
+        canonical: Some(true),
         burn_block_hash: last_sortition.burn_block_hash.clone(),
         burn_block_height: 0,
         burn_header_timestamp: last_sortition.burn_header_timestamp,
@@ -1405,15 +1487,15 @@ fn capitulate_miner_view_tie_break_is_deterministic() {
         anchored_header,
         burn_view: Some(parent_tenure_id.clone()),
     });
-    let exit = Arc::new(AtomicBool::new(false));
-    let exit_clone = exit.clone();
-    let server_thread = std::thread::spawn(move || {
-        crate::client::tests::write_response_nonblockinig(
-            &server,
-            tenure_tip.as_bytes(),
-            exit_clone,
-        );
-    });
+    let parent_view = StateMachineUpdateMinerState::ActiveMiner {
+        current_miner_pkh: Hash160([0xcd; 20]),
+        tenure_id: parent_tenure_id.clone(),
+        parent_tenure_id: ConsensusHash([0x11; 20]),
+        parent_tenure_last_block: StacksBlockId([0x11; 32]),
+        parent_tenure_last_block_height: 1,
+    };
+    let (exit, server_thread) =
+        serve_capitulation_rpcs(server, &fresh_view, &parent_view, &tenure_id, tenure_tip);
 
     let mut local_state_machine = LocalStateMachine::Initialized(SignerStateMachine {
         burn_block: burn_block.clone(),
@@ -1440,6 +1522,135 @@ fn capitulate_miner_view_tie_break_is_deterministic() {
     server_thread.join().unwrap();
 }
 
+/// A blocking minority must not be able to move signers onto a tenure that cannot be extended:
+/// only a view of the node's current sortition, or of its last sortition while the canonical
+/// stacks tip is in that tenure, is a capitulation candidate, and only if the view's miner and
+/// parent tenure match the node's sortition.
+#[test]
+fn capitulate_miner_view_requires_extendable_tenure() {
+    let MockServerClient { client, config, .. } = MockServerClient::new();
+
+    let burn_block = ConsensusHash([0x55; 20]);
+    let burn_block_height = 100;
+    let make_view =
+        |tenure_id: u8, pkh: u8, parent_tenure_id: u8| StateMachineUpdateMinerState::ActiveMiner {
+            current_miner_pkh: Hash160([pkh; 20]),
+            tenure_id: ConsensusHash([tenure_id; 20]),
+            parent_tenure_id: ConsensusHash([parent_tenure_id; 20]),
+            parent_tenure_last_block: StacksBlockId([parent_tenure_id; 32]),
+            parent_tenure_last_block_height: 5,
+        };
+    let make_update = |view: &StateMachineUpdateMinerState| {
+        StateMachineUpdateMessage::new(
+            0,
+            0,
+            StateMachineUpdateContent::V0 {
+                burn_block: burn_block.clone(),
+                burn_block_height,
+                current_miner: view.clone(),
+            },
+        )
+        .unwrap()
+    };
+    // The local view is the current sortition's (empty) tenure; 40% hold a view of an older
+    // tenure T that has a globally accepted block.
+    let current_view = make_view(0xc0, 0xc1, 0x10);
+    let stale_view = make_view(0x70, 0x71, 0x72);
+    let other_view = make_view(0x80, 0x81, 0x82);
+    let local_update = make_update(&current_view);
+    let stale_update = make_update(&stale_view);
+    let stale_tenure_id = ConsensusHash([0x70; 20]);
+
+    let local_address = client.get_signer_address().clone();
+    let mut address_weights = HashMap::new();
+    let mut address_updates = HashMap::new();
+    address_weights.insert(local_address.clone(), 10);
+    address_updates.insert(local_address, local_update.clone());
+    for i in 0..9 {
+        let address = StacksAddress::p2pkh(false, &StacksPublicKey::new());
+        address_weights.insert(address.clone(), 10);
+        let update = if i < 4 { &stale_update } else { &local_update };
+        address_updates.insert(address, update.clone());
+    }
+    let mut global_eval = GlobalStateEvaluator::new(address_updates, address_weights);
+
+    let mut db = SignerDb::new(tmp_db_path()).expect("Failed to create signer db");
+    db.insert_burn_block(
+        &BurnchainHeaderHash([0u8; 32]),
+        &stale_tenure_id,
+        burn_block_height - 10,
+        &SystemTime::now(),
+        &BurnchainHeaderHash([1u8; 32]),
+    )
+    .unwrap();
+    let (mut block_info, _) = create_block_override(|b| {
+        b.block.header.consensus_hash = stale_tenure_id.clone();
+        b.block.header.chain_length = 6;
+        b.burn_height = burn_block_height - 10;
+    });
+    block_info.mark_globally_accepted().unwrap();
+    db.insert_block(&block_info).unwrap();
+
+    let tenure_tip = build_get_tenure_tip_response(&BlockHeaderWithMetadata {
+        anchored_header: StacksBlockHeaderTypes::Nakamoto(NakamotoBlockHeader {
+            version: 1,
+            chain_length: 5,
+            burn_spent: 0,
+            consensus_hash: ConsensusHash([0x72; 20]),
+            parent_block_id: StacksBlockId([0x72; 32]),
+            tx_merkle_root: Sha512Trunc256Sum([0u8; 32]),
+            state_index_root: TrieHash([0u8; 32]),
+            timestamp: 0,
+            miner_signature: MessageSignature([0u8; 65]),
+            signer_signature: vec![],
+            pox_treatment: BitVec::ones(1).unwrap(),
+            problematic_txs: vec![],
+        }),
+        burn_view: Some(ConsensusHash([0x72; 20])),
+    });
+
+    let mut local_state_machine = LocalStateMachine::Initialized(SignerStateMachine {
+        burn_block: burn_block.clone(),
+        burn_block_height,
+        current_miner: current_view.clone().into(),
+        active_signer_protocol_version: 0,
+    });
+    // (node's last sortition, canonical stacks tip, expected capitulation)
+    let cases = [
+        // T is neither the current nor the last sortition
+        (other_view.clone(), ConsensusHash([0x80; 20]), None),
+        // T is the last sortition, but the canonical tip is in another tenure
+        (stale_view.clone(), ConsensusHash([0x99; 20]), None),
+        (
+            stale_view.clone(),
+            stale_tenure_id.clone(),
+            Some(stale_view.clone()),
+        ),
+        // T's sortition has a different miner or parent tenure than the view claims
+        (make_view(0x70, 0xff, 0x72), stale_tenure_id.clone(), None),
+        (make_view(0x70, 0x71, 0xff), stale_tenure_id.clone(), None),
+    ];
+    for (i, (last_view, stacks_tip_ch, expected)) in cases.into_iter().enumerate() {
+        let (exit, server_thread) = serve_capitulation_rpcs(
+            mock_server_from_config(&config),
+            &current_view,
+            &last_view,
+            &stacks_tip_ch,
+            tenure_tip.clone(),
+        );
+        let result = local_state_machine.capitulate_miner_view(
+            &client,
+            &mut global_eval,
+            &mut db,
+            &local_update,
+            Duration::from_secs(u64::MAX),
+        );
+        exit.store(true, Ordering::SeqCst);
+        server_thread.join().unwrap();
+        assert_eq!(result, expected, "case {i}");
+    }
+}
+
 /// A transient node error while reacting to a burn block must not strand the local state
 /// machine as `Uninitialized`: nothing re-runs `bitcoin_block_arrival` for an uninitialized
 /// machine until the *next* burn block event, so the signer would drop out of the global
@@ -1460,6 +1671,7 @@ fn bitcoin_block_arrival_error_parks_pending_and_retries() {
         first_proposal_burn_block_timing: Duration::from_secs(30),
         block_proposal_timeout: Duration::from_secs(5),
         tenure_last_block_proposal_timeout: Duration::from_secs(30),
+        pre_commit_exclusivity_timeout: Duration::ZERO,
         tenure_idle_timeout: Duration::from_secs(300),
         tenure_idle_timeout_buffer: Duration::from_secs(2),
         reorg_attempts_activity_timeout: Duration::from_secs(3),
@@ -1485,6 +1697,7 @@ fn bitcoin_block_arrival_error_parks_pending_and_retries() {
     };
     let burn_height = 6;
     let cur = SortitionInfo {
+        canonical: Some(true),
         burn_block_hash: cur_sortition.burn_block_hash.clone(),
         burn_block_height: burn_height,
         burn_header_timestamp: cur_sortition.burn_header_timestamp,
@@ -1499,6 +1712,7 @@ fn bitcoin_block_arrival_error_parks_pending_and_retries() {
         stacks_parent_ch: Some(cur_sortition.parent_tenure_id.clone()),
     };
     let last = SortitionInfo {
+        canonical: Some(true),
         burn_block_hash: BurnchainHeaderHash([0; 32]),
         burn_block_height: 5,
         burn_header_timestamp: 1,
@@ -1672,6 +1886,7 @@ fn handle_pending_update_skips_retry_during_backoff() {
         first_proposal_burn_block_timing: Duration::from_secs(30),
         block_proposal_timeout: Duration::from_secs(5),
         tenure_last_block_proposal_timeout: Duration::from_secs(30),
+        pre_commit_exclusivity_timeout: Duration::ZERO,
         tenure_idle_timeout: Duration::from_secs(300),
         tenure_idle_timeout_buffer: Duration::from_secs(2),
         reorg_attempts_activity_timeout: Duration::from_secs(3),
@@ -1723,6 +1938,7 @@ fn pending_burn_block_not_replaced_by_lower_event() {
         first_proposal_burn_block_timing: Duration::from_secs(30),
         block_proposal_timeout: Duration::from_secs(5),
         tenure_last_block_proposal_timeout: Duration::from_secs(30),
+        pre_commit_exclusivity_timeout: Duration::ZERO,
         tenure_idle_timeout: Duration::from_secs(300),
         tenure_idle_timeout_buffer: Duration::from_secs(2),
         reorg_attempts_activity_timeout: Duration::from_secs(3),
@@ -1811,6 +2027,7 @@ fn pending_burn_block_not_replaced_by_lower_event() {
     //    fork-info round trip.
     let genesis_block = NakamotoBlockHeader::genesis();
     let cur = SortitionInfo {
+        canonical: Some(true),
         burn_block_hash: BurnchainHeaderHash([0xb7; 32]),
         burn_block_height: event_7b.burn_block_height,
         burn_header_timestamp: 2,
@@ -1825,6 +2042,7 @@ fn pending_burn_block_not_replaced_by_lower_event() {
         stacks_parent_ch: Some(event_6b.consensus_hash.clone()),
     };
     let last = SortitionInfo {
+        canonical: Some(true),
         burn_block_hash: BurnchainHeaderHash([0xb6; 32]),
         burn_block_height: event_6b.burn_block_height,
         burn_header_timestamp: 1,

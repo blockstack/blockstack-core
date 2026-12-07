@@ -21,7 +21,7 @@ mod runtime_analysis_tests;
 mod runtime_tests;
 mod static_analysis_tests;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 
 use clarity::boot_util::boot_code_addr;
@@ -31,7 +31,7 @@ use clarity::consts::{
     PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
     PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
     PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
-    STACKS_EPOCH_MAX,
+    PEER_VERSION_EPOCH_4_2, STACKS_EPOCH_MAX,
 };
 use clarity::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, StacksAddress, StacksBlockId, TrieHash,
@@ -67,11 +67,12 @@ use crate::chainstate::coordinator::{Error as CoordinatorError, *};
 use crate::chainstate::nakamoto::coordinator::{
     get_nakamoto_next_recipients, load_nakamoto_reward_set_for_tenure,
 };
+use crate::chainstate::nakamoto::miner::NakamotoBlockBuilder;
 use crate::chainstate::nakamoto::signer_set::{
     set_pox_5_sbtc_contract, set_pox_5_sbtc_registry_contract,
 };
 use crate::chainstate::nakamoto::tests::get_account;
-use crate::chainstate::nakamoto::tests::node::{get_nakamoto_parent, TestStacker};
+use crate::chainstate::nakamoto::tests::node::{get_nakamoto_parent, ProblematicTx, TestStacker};
 use crate::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
 use crate::chainstate::stacks::address::PoxAddress;
 use crate::chainstate::stacks::boot::test::{key_to_stacks_addr, make_pox_4_lockup_chain_id};
@@ -82,6 +83,7 @@ use crate::chainstate::stacks::db::transactions::{TransactionProcessor, TxToProc
 use crate::chainstate::stacks::db::{StacksChainState, *};
 use crate::chainstate::stacks::tests::*;
 use crate::chainstate::stacks::{Error as ChainstateError, StacksMicroblockHeader, *};
+use crate::config::DEFAULT_MAX_TENURE_BYTES;
 use crate::core::test_util::{make_contract_call_tx, make_contract_publish_versioned};
 use crate::core::{
     EpochList, StacksEpoch, StacksEpochExtension, BLOCK_LIMIT_MAINNET_21, BOOT_BLOCK_HASH,
@@ -126,18 +128,48 @@ const POX_5_SBTC_TOKEN_STUB_BODY: &str = r#"
 )
 "#;
 
-/// Minimal `sbtc-registry` stub deployed alongside the token stub. Exposes
-/// `get-current-aggregate-pubkey` so signer-set computation has a real
-/// contract to read from. The returned key is the secp256k1 generator point:
-/// a deterministic, valid compressed key whose x-only coordinate is on the
-/// curve, so Waterfall recipient derivation succeeds. Tests that need a
-/// specific aggregate pubkey should override via their own setup.
+/// Genesis registry stub. Keep its source unchanged so pre-4.1 snapshot
+/// state remains identical for tests whose schedules stop before Epoch 4.1.
 const POX_5_SBTC_REGISTRY_STUB_NAME: &str = "sbtc-registry";
 const POX_5_SBTC_REGISTRY_STUB_BODY: &str = r#"
 (define-read-only (get-current-aggregate-pubkey)
     0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
 )
 "#;
+
+/// Additional registry method for tests that explicitly enable Epoch 4.1.
+/// These chains have different genesis state from pre-4.1 snapshot fixtures.
+const POX_5_SBTC_REGISTRY_V2_STUB_BODY: &str = r#"
+(define-read-only (get-current-signer-data)
+    {
+        current-signer-set: (list
+            0x035249137286c077ccee65ecc43e724b9b9e5a588e3d7f51e3b62f9624c2a49e46
+            0x031a4d9f4903da97498945a4e01a5023a1d53bc96ad670bfe03adf8a06c52e6380
+            0x02007311430123d4cad97f4f7e86e023b28143130a18099ecf094d36fef0f6135c
+        ),
+        current-aggregate-pubkey: 0x0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798,
+        current-signer-principal: 'ST000000000000000000002AMW42H,
+        current-signature-threshold: u2,
+    }
+)
+"#;
+
+/// The compressed signer keys served by [`POX_5_SBTC_REGISTRY_V2_STUB_BODY`]'s
+/// `get-current-signer-data` (the sBTC devenv signer set).
+pub const POX_5_SBTC_REGISTRY_STUB_SIGNER_KEYS: [&str; 3] = [
+    "035249137286c077ccee65ecc43e724b9b9e5a588e3d7f51e3b62f9624c2a49e46",
+    "031a4d9f4903da97498945a4e01a5023a1d53bc96ad670bfe03adf8a06c52e6380",
+    "02007311430123d4cad97f4f7e86e023b28143130a18099ecf094d36fef0f6135c",
+];
+
+/// The signature threshold served by [`POX_5_SBTC_REGISTRY_V2_STUB_BODY`]'s
+/// `get-current-signer-data`.
+pub const POX_5_SBTC_REGISTRY_STUB_SIGNATURE_THRESHOLD: u128 = 2;
+
+/// The aggregate pubkey served by [`POX_5_SBTC_REGISTRY_STUB_BODY`]'s
+/// `get-current-aggregate-pubkey`.
+pub const POX_5_SBTC_REGISTRY_STUB_AGGREGATE_PUBKEY: &str =
+    "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798";
 
 /// Match the harness's long-lived PoX-4 lock so test signers remain active
 /// through the first PoX-5 Waterfall cycle.
@@ -170,7 +202,7 @@ impl Pox5SignerGroup {
     }
 }
 
-/// Raw outcome from appending a Nakamoto extension block through the shared
+/// Raw outcome from appending a Nakamoto block through the shared
 /// test-chainstate pipeline.
 pub struct TestNakamotoBlockOutcome {
     pub block: NakamotoBlock,
@@ -201,6 +233,10 @@ pub struct TestChainstateConfig {
     /// (NOTE: will be used post-Nakamoto)
     pub aggregate_public_key: Option<Vec<u8>>,
     pub txindex: bool,
+    /// Replaces [`POX_5_SBTC_REGISTRY_V2_STUB_BODY`] in the genesis registry
+    /// stub of chains that enable Epoch 4.1, so tests can serve a missing or
+    /// malformed `get-current-signer-data`.
+    pub sbtc_registry_v2_stub_override: Option<String>,
 }
 
 impl Default for TestChainstateConfig {
@@ -233,6 +269,7 @@ impl Default for TestChainstateConfig {
             test_stackers: None,
             test_signers: None,
             txindex: false,
+            sbtc_registry_v2_stub_override: None,
         }
     }
 }
@@ -561,10 +598,19 @@ impl<'a> TestChainstate<'a> {
                 POX_5_SBTC_TOKEN_STUB_NAME,
                 POX_5_SBTC_TOKEN_STUB_BODY,
             ));
+            let registry_body = if conf.is_epoch_enabled(StacksEpochId::Epoch41) {
+                let v2_body = conf
+                    .sbtc_registry_v2_stub_override
+                    .as_deref()
+                    .unwrap_or(POX_5_SBTC_REGISTRY_V2_STUB_BODY);
+                format!("{POX_5_SBTC_REGISTRY_STUB_BODY}{v2_body}")
+            } else {
+                POX_5_SBTC_REGISTRY_STUB_BODY.to_string()
+            };
             receipts.push(deploy_stub(
                 clarity_tx,
                 POX_5_SBTC_REGISTRY_STUB_NAME,
-                POX_5_SBTC_REGISTRY_STUB_BODY,
+                &registry_body,
             ));
             // add test-specific boot code
             if !conf.setup_code.is_empty() {
@@ -718,6 +764,9 @@ impl<'a> TestChainstate<'a> {
             &reward_set,
         )
         .map(|receipt| receipt.expect("Appended Nakamoto block produced no execution receipt"));
+        if execution.is_ok() {
+            stacks_node.add_nakamoto_extended_blocks(vec![nakamoto_block.clone()]);
+        }
 
         self.sortdb = Some(sortdb);
         self.stacks_node = Some(stacks_node);
@@ -726,6 +775,121 @@ impl<'a> TestChainstate<'a> {
             block: nakamoto_block,
             execution,
         }
+    }
+
+    /// Start a new tenure with a block containing its tenure change, its coinbase and
+    /// exactly `transactions`.
+    ///
+    /// Like [`Self::append_nakamoto_block_with_txs`], this keeps invalid transactions
+    /// in the block. If the block is rejected, the next tenure builds on the last
+    /// accepted one.
+    pub fn append_nakamoto_tenure_start_block_with_txs(
+        &mut self,
+        transactions: &[StacksTransaction],
+    ) -> TestNakamotoBlockOutcome {
+        let (tenure_change, coinbase) = self.begin_block_found_tenure();
+        let (nakamoto_block, reward_set, dropped) = self
+            .construct_nakamoto_tenure_start_block_with_txs(tenure_change, coinbase, transactions);
+        let mut sortdb = self.sortdb.take().unwrap();
+        let mut stacks_node = self.stacks_node.take().unwrap();
+
+        let execution = TestStacksNode::process_pushed_next_ready_block(
+            &mut stacks_node,
+            &mut sortdb,
+            &mut self.coord,
+            nakamoto_block.clone(),
+            &reward_set,
+        )
+        .map(|receipt| receipt.expect("Tenure-start Nakamoto block produced no execution receipt"));
+        // A block fails on its state root only after all its transactions passed. So if the
+        // miner dropped some, it did by mining policy, not consensus: the result would mislead.
+        if let Err(ChainstateError::InvalidStacksBlock(msg)) = &execution {
+            assert!(
+                dropped.is_empty() || !msg.contains("state root mismatch"),
+                "The miner dropped {dropped:?}, which consensus accepts: {msg}"
+            );
+        }
+        if execution.is_ok() {
+            stacks_node.add_nakamoto_tenure_blocks(vec![nakamoto_block.clone()]);
+        } else {
+            // The block-commit names a tenure that never started.
+            let last_tenure_id = self.miner.last_block_commit().unwrap().last_tenure_id();
+            stacks_node.extend_last_tenure_with_commit(last_tenure_id);
+        }
+
+        self.sortdb = Some(sortdb);
+        self.stacks_node = Some(stacks_node);
+
+        TestNakamotoBlockOutcome {
+            block: nakamoto_block,
+            execution,
+        }
+    }
+
+    /// Mine the block with the miner to derive its header, then put back any
+    /// transaction the miner dropped, so a failing one fails the block when it is
+    /// processed. Like the pre-Nakamoto consensus-test blocks, this keeps the miner's
+    /// state root. Also returns the dropped transactions.
+    fn construct_nakamoto_tenure_start_block_with_txs(
+        &mut self,
+        tenure_change: StacksTransaction,
+        coinbase: StacksTransaction,
+        transactions: &[StacksTransaction],
+    ) -> (NakamotoBlock, RewardSet, Vec<Txid>) {
+        let sortdb = self.sortdb.as_ref().unwrap();
+        let chainstate = &self.stacks_node.as_ref().unwrap().chainstate;
+        let payload = tenure_change.try_as_tenure_change().unwrap();
+        let parent =
+            NakamotoChainState::get_block_header(chainstate.db(), &payload.previous_tenure_end)
+                .unwrap()
+                .unwrap();
+        let burn_tip = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()).unwrap();
+        // `Some(0)` gives the block its parent's timestamp, so its MARF hash is
+        // deterministic.
+        let builder = NakamotoBlockBuilder::new(
+            &parent,
+            &payload.tenure_consensus_hash,
+            burn_tip.total_burn,
+            Some(&tenure_change),
+            Some(&coinbase),
+            1,
+            None,
+            None,
+            Some(0),
+            DEFAULT_MAX_TENURE_BYTES,
+        )
+        .unwrap();
+        let tenure_txs = [tenure_change, coinbase];
+        let (mut block, _, _, reward_set) = TestStacksNode::make_nakamoto_block_from_txs(
+            builder,
+            chainstate,
+            &sortdb.index_handle_at_tip(),
+            tenure_txs.iter().chain(transactions).cloned().collect(),
+            |_| {},
+            ProblematicTx::Drop,
+        )
+        .unwrap();
+        assert!(
+            block.txs.starts_with(&tenure_txs),
+            "Failed to mine the tenure change or coinbase"
+        );
+
+        let mined: HashSet<_> = block.txs.iter().map(|tx| tx.txid()).collect();
+        let dropped = transactions
+            .iter()
+            .map(|tx| tx.txid())
+            .filter(|txid| !mined.contains(txid))
+            .collect();
+
+        block.txs = tenure_txs
+            .into_iter()
+            .chain(transactions.iter().cloned())
+            .collect();
+        block.header.tx_merkle_root = compute_tx_merkle_root(&block.txs);
+        self.miner.sign_nakamoto_block(&mut block);
+        let signers = self.config.test_signers.clone().unwrap_or_default();
+        signers.sign_block_with_reward_set(&mut block, &reward_set);
+        (block, reward_set, dropped)
     }
 
     fn construct_nakamoto_block_with_txs(
@@ -1286,20 +1450,26 @@ impl<'a> TestChainstate<'a> {
         assert_eq!(stacks_block, stacks_tip);
     }
 
+    /// Mines a Bitcoin block whose block-commit wins a new tenure, and returns the
+    /// tenure change and coinbase for the tenure's first block.
+    fn begin_block_found_tenure(&mut self) -> (StacksTransaction, StacksTransaction) {
+        let (burn_ops, mut tenure_change, miner_key) =
+            self.begin_nakamoto_tenure(TenureChangeCause::BlockFound);
+        let (_, _, consensus_hash) = self.next_burnchain_block(burn_ops);
+        let vrf_proof = self.make_nakamoto_vrf_proof(miner_key);
+
+        tenure_change.tenure_consensus_hash = consensus_hash.clone();
+        tenure_change.burn_view_consensus_hash = consensus_hash;
+        let tenure_change_tx = self.miner.make_nakamoto_tenure_change(tenure_change);
+        let coinbase_tx = self.miner.make_nakamoto_coinbase(None, vrf_proof);
+        (tenure_change_tx, coinbase_tx)
+    }
+
     /// Mines a new bitcoin block with a new tenure block-commit, using it to mine the start of a new Stacks Nakmoto tenure,
     /// It will mine subsequently mine the coinbase and tenure change Stacks txs.
     /// NOTE: mines a total of one Bitcoin block and one Stacks block.
     pub fn mine_nakamoto_tenure(&mut self) {
-        let (burn_ops, mut tenure_change, miner_key) =
-            self.begin_nakamoto_tenure(TenureChangeCause::BlockFound);
-        let (_, header_hash, consensus_hash) = self.next_burnchain_block(burn_ops);
-        let vrf_proof = self.make_nakamoto_vrf_proof(miner_key);
-
-        tenure_change.tenure_consensus_hash = consensus_hash.clone();
-        tenure_change.burn_view_consensus_hash = consensus_hash.clone();
-        let tenure_change_tx = self.miner.make_nakamoto_tenure_change(tenure_change);
-        let coinbase_tx = self.miner.make_nakamoto_coinbase(None, vrf_proof);
-
+        let (tenure_change_tx, coinbase_tx) = self.begin_block_found_tenure();
         let blocks_and_sizes = self
             .make_nakamoto_tenure(tenure_change_tx, coinbase_tx, Some(0))
             .unwrap();
@@ -2507,9 +2677,16 @@ impl<'a> TestChainstate<'a> {
             StacksEpoch {
                 epoch_id: StacksEpochId::Epoch41,
                 start_height: first_burnchain_height + 19,
-                end_height: STACKS_EPOCH_MAX,
+                end_height: first_burnchain_height + 20,
                 block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
                 network_epoch: PEER_VERSION_EPOCH_4_1,
+            },
+            StacksEpoch {
+                epoch_id: StacksEpochId::Epoch42,
+                start_height: first_burnchain_height + 20,
+                end_height: STACKS_EPOCH_MAX,
+                block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
+                network_epoch: PEER_VERSION_EPOCH_4_2,
             },
         ])
     }
@@ -2627,9 +2804,16 @@ impl<'a> TestChainstate<'a> {
             StacksEpoch {
                 epoch_id: StacksEpochId::Epoch41,
                 start_height: first_burnchain_height + 47,
-                end_height: STACKS_EPOCH_MAX,
+                end_height: first_burnchain_height + 48,
                 block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
                 network_epoch: PEER_VERSION_EPOCH_4_1,
+            },
+            StacksEpoch {
+                epoch_id: StacksEpochId::Epoch42,
+                start_height: first_burnchain_height + 48,
+                end_height: STACKS_EPOCH_MAX,
+                block_limit: BLOCK_LIMIT_MAINNET_21.clone(),
+                network_epoch: PEER_VERSION_EPOCH_4_2,
             },
         ])
     }
@@ -2672,6 +2856,7 @@ fn advance_through_all_epochs() {
         StacksEpochId::Epoch34,
         StacksEpochId::Epoch40,
         StacksEpochId::Epoch41,
+        StacksEpochId::Epoch42,
     ] {
         chainstate.advance_to_epoch_boundary(&privk, target_epoch);
         let burn_block_height = chainstate.get_burn_block_height();
@@ -2723,8 +2908,29 @@ fn reject_epoch_41_schedule_without_epoch_40() {
 /// `advance_through_all_epochs` stops one block *short* of each activation
 /// height, so nothing else executes the 4.0 -> 4.1 transition arm.
 fn advance_into_epoch_41_runs_the_epoch_transition() {
+    assert_advance_into_epoch_runs_the_epoch_transition(function_name!(), StacksEpochId::Epoch41);
+}
+
+#[test]
+/// Cross the Epoch 4.1 -> 4.2 boundary for real.
+///
+/// `advance_through_all_epochs` stops one block *short* of each activation
+/// height, so nothing else executes the 4.1 -> 4.2 transition arm.
+fn advance_into_epoch_42_runs_the_epoch_transition() {
+    assert_advance_into_epoch_runs_the_epoch_transition(function_name!(), StacksEpochId::Epoch42);
+}
+
+/// Boot a chainstate on [`TestChainstate::all_epochs`], advance into
+/// `target_epoch`, and check that its epoch initializer ran.
+///
+/// The initializers for the epochs this covers deploy nothing, so the
+/// persisted Clarity epoch is their only observable effect.
+fn assert_advance_into_epoch_runs_the_epoch_transition(
+    test_name: &str,
+    target_epoch: StacksEpochId,
+) {
     let privk = StacksPrivateKey::random();
-    let mut boot_plan = NakamotoBootPlan::new(function_name!())
+    let mut boot_plan = NakamotoBootPlan::new(test_name)
         .with_pox_constants(7, 3)
         .with_private_key(privk.clone());
     let first_burnchain_height = (boot_plan.pox_constants.pox_4_activation_height
@@ -2734,7 +2940,7 @@ fn advance_into_epoch_41_runs_the_epoch_transition() {
     boot_plan = boot_plan.with_epochs(epochs);
     let mut chainstate = boot_plan.to_chainstate(None, Some(first_burnchain_height));
 
-    chainstate.advance_into_epoch(&privk, StacksEpochId::Epoch41);
+    chainstate.advance_into_epoch(&privk, target_epoch);
 
     let burn_block_height = chainstate.get_burn_block_height();
     let current_epoch =
@@ -2742,10 +2948,8 @@ fn advance_into_epoch_41_runs_the_epoch_transition() {
             .unwrap()
             .unwrap()
             .epoch_id;
-    assert_eq!(current_epoch, StacksEpochId::Epoch41);
+    assert_eq!(current_epoch, target_epoch);
 
-    // `initialize_epoch_4_1` deploys nothing, so the persisted Clarity epoch is
-    // its only observable effect.
     let sortdb = chainstate.sortdb.take().unwrap();
     let (consensus_hash, block_bhh) =
         SortitionDB::get_canonical_stacks_chain_tip_hash(sortdb.conn()).unwrap();
@@ -2758,9 +2962,8 @@ fn advance_into_epoch_41_runs_the_epoch_transition() {
     chainstate.sortdb = Some(sortdb);
 
     assert_eq!(
-        clarity_epoch,
-        StacksEpochId::Epoch41,
-        "initialize_epoch_4_1 must bump the Clarity DB epoch version"
+        clarity_epoch, target_epoch,
+        "the {target_epoch} initializer must bump the Clarity DB epoch version"
     );
 }
 

@@ -22,12 +22,14 @@ use super::ClarityVersion;
 pub use super::test_util::*;
 use crate::vm::contexts::OwnedEnvironment;
 pub use crate::vm::database::BurnStateDB;
-use crate::vm::database::MemoryBackingStore;
+use crate::vm::database::{ClarityDatabase, MemoryBackingStore};
 
 #[cfg(test)]
 mod assets;
 #[cfg(test)]
 mod bitcoin;
+#[cfg(test)]
+mod callable_type_size;
 #[cfg(test)]
 mod contracts;
 #[cfg(test)]
@@ -56,6 +58,8 @@ mod representations;
 mod sequences;
 #[cfg(test)]
 mod simple_apply_eval;
+#[cfg(test)]
+mod special_case_handler;
 #[cfg(test)]
 mod traits;
 #[cfg(test)]
@@ -209,6 +213,7 @@ epochs_template! {
     Epoch34,
     Epoch40,
     Epoch41,
+    Epoch42,
 }
 #[cfg(any(test, feature = "testing"))]
 clarity_template! {
@@ -255,6 +260,13 @@ clarity_template! {
     Epoch41_Clarity5: (Epoch41, Clarity5),
     Epoch41_Clarity6: (Epoch41, Clarity6),
     Epoch41_Clarity7: (Epoch41, Clarity7),
+    Epoch42_Clarity1: (Epoch42, Clarity1),
+    Epoch42_Clarity2: (Epoch42, Clarity2),
+    Epoch42_Clarity3: (Epoch42, Clarity3),
+    Epoch42_Clarity4: (Epoch42, Clarity4),
+    Epoch42_Clarity5: (Epoch42, Clarity5),
+    Epoch42_Clarity6: (Epoch42, Clarity6),
+    Epoch42_Clarity7: (Epoch42, Clarity7),
 }
 
 /// Creates the transaction-scoped environment fixture for this crate's unit tests.
@@ -299,22 +311,29 @@ impl MemoryEnvironmentGenerator {
 pub struct TopLevelMemoryEnvironmentGenerator(MemoryBackingStore);
 impl TopLevelMemoryEnvironmentGenerator {
     pub fn get_env(&mut self, epoch: StacksEpochId) -> OwnedEnvironment<'_, '_> {
-        let mut db = self.0.as_clarity_db();
-        db.begin();
-        db.set_clarity_epoch_version(epoch).unwrap();
-        db.commit().unwrap();
-        if epoch.clarity_uses_tip_burn_block() {
-            db.begin();
-            db.set_tenure_height(1).unwrap();
-            db.commit().unwrap();
-        }
-        if epoch.uses_marfed_block_time() {
-            db.begin();
-            db.setup_block_metadata(Some(1)).unwrap();
-            db.commit().unwrap();
-        }
-        OwnedEnvironment::new(db, epoch)
+        top_level_env(self.0.as_clarity_db(), epoch)
     }
+}
+
+/// Sets `db` up for `epoch` and wraps it in an environment that runs whole transactions.
+pub fn top_level_env(
+    mut db: ClarityDatabase<'_>,
+    epoch: StacksEpochId,
+) -> OwnedEnvironment<'_, '_> {
+    db.begin();
+    db.set_clarity_epoch_version(epoch).unwrap();
+    db.commit().unwrap();
+    if epoch.clarity_uses_tip_burn_block() {
+        db.begin();
+        db.set_tenure_height(1).unwrap();
+        db.commit().unwrap();
+    }
+    if epoch.uses_marfed_block_time() {
+        db.begin();
+        db.setup_block_metadata(Some(1)).unwrap();
+        db.commit().unwrap();
+    }
+    OwnedEnvironment::new(db, epoch)
 }
 
 /// Determine whether or not to use the testnet or mainnet chain ID, given whether or not the

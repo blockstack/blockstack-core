@@ -36,13 +36,16 @@ use std::{cmp, fs, thread};
 
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::representations::CONTRACT_MAX_NAME_LENGTH;
-use clarity::vm::types::{AssetIdentifier, PrincipalData, QualifiedContractIdentifier};
+use clarity::vm::types::{
+    AssetIdentifier, PrincipalData, QualifiedContractIdentifier, StandardPrincipalData,
+};
 use rand::RngCore;
 use serde::Deserialize;
 use stacks_common::consts::SIGNER_SLOTS_PER_USER;
 use stacks_common::types::chainstate::StacksAddress;
 use stacks_common::types::net::PeerAddress;
 use stacks_common::types::Address;
+use stacks_common::util::db::SqliteVfs;
 use stacks_common::util::get_epoch_time_ms;
 use stacks_common::util::hash::hex_bytes;
 use stacks_common::util::secp256k1::{Secp256k1PrivateKey, Secp256k1PublicKey};
@@ -77,12 +80,12 @@ use crate::net::connection::{
     DEFAULT_BLOCK_PROPOSAL_MAX_TX_EXECUTION_TIME_SECS,
     DEFAULT_BLOCK_PROPOSAL_VALIDATION_TIMEOUT_SECS,
 };
-use crate::net::stackerdb::set_log_stackerdb_chunk_sources;
+use crate::net::stackerdb::{set_log_stackerdb_chunk_sources, STACKERDB_MAX_REPLICATED_DBS};
 use crate::net::{Neighbor, NeighborAddress, NeighborKey};
 use crate::types::chainstate::BurnchainHeaderHash;
 use crate::types::EpochList;
 use crate::util::hash::to_hex;
-use crate::util_lib::boot::boot_code_id;
+use crate::util_lib::boot::{boot_code_addr, boot_code_id};
 use crate::util_lib::db::Error as DBError;
 
 pub const DEFAULT_SATS_PER_VB: u64 = 50;
@@ -111,6 +114,8 @@ pub const OP_TX_ANY_ESTIM_SIZE: u64 = fmax!(
 /// Default maximum percentage of `satoshis_per_byte` that a Bitcoin fee rate
 /// may be increased to when RBFing a transaction
 const DEFAULT_MAX_RBF_RATE: u64 = 150; // 1.5x
+/// Upper bound for [`BurnchainConfig::block_commit_fee_rate_sat_per_kvb`] (100 sats/vB).
+pub const MAX_BLOCK_COMMIT_FEE_RATE_SAT_PER_KVB: u64 = 100_000;
 /// Amount to increment the fee by, in Sats/vByte, when RBFing a Bitcoin
 /// transaction
 const DEFAULT_RBF_FEE_RATE_INCREMENT: u64 = 5;
@@ -378,10 +383,13 @@ impl Config {
         let Ok(config_file) = ConfigFile::from_path(path.as_str()) else {
             return self.burnchain.clone();
         };
-        let Ok(config) = Config::from_config_file(config_file, false) else {
-            return self.burnchain.clone();
-        };
-        config.burnchain
+        match Config::from_config_file(config_file, false) {
+            Ok(config) => config.burnchain,
+            Err(e) => {
+                warn!("Failed to reload burnchain config, keeping the startup config"; "path" => path, "err" => e);
+                self.burnchain.clone()
+            }
+        }
     }
 
     /// get the up-to-date miner options from the config
@@ -699,6 +707,8 @@ impl Config {
                 Ok(StacksEpochId::Epoch40)
             } else if epoch_name == EPOCH_CONFIG_4_1_0 {
                 Ok(StacksEpochId::Epoch41)
+            } else if epoch_name == EPOCH_CONFIG_4_2_0 {
+                Ok(StacksEpochId::Epoch42)
             } else {
                 Err(format!("Unknown epoch name specified: {epoch_name}"))
             }?;
@@ -930,6 +940,7 @@ impl Config {
             node.add_miner_stackerdb(is_mainnet);
             node.add_signers_stackerdbs(is_mainnet);
         }
+        node.validate_stacker_dbs(is_mainnet)?;
 
         let miner = match config_file.miner {
             Some(mut miner) => {
@@ -1481,6 +1492,31 @@ pub struct BurnchainConfig {
     /// @notes:
     ///   - Only relevant if [`NodeConfig::miner`] is `true`.
     pub block_commit_tx_estimated_size: u64,
+    /// Opts in to managed block commit fees, capping the miner fee of any block
+    /// commit at this absolute amount. When set, the miner:
+    /// - raises the fee of a pending block commit when the target fee rises,
+    /// - prices replacements at the minimum Bitcoin's mempool policy requires,
+    /// - resends the same signed transaction after an ambiguous broadcast failure.
+    ///
+    /// Unlike [`BurnchainConfig::max_rbf`], the cap does not move with the target.
+    /// ---
+    /// @default: `None` (disabled)
+    /// @units: satoshis
+    /// @notes:
+    ///   - Only relevant if [`NodeConfig::miner`] is `true`.
+    ///   - Excludes the PoX/burn outputs of the block commit.
+    ///   - Requires [`BurnchainConfig::rbf_fee_increment`] to be `0`.
+    pub block_commit_replacement_fee_max_sats: Option<u64>,
+    /// Target fee rate for block commits, priced against the transaction's actual
+    /// virtual size instead of [`BurnchainConfig::block_commit_tx_estimated_size`].
+    /// ---
+    /// @default: `None` (use [`BurnchainConfig::satoshis_per_byte`])
+    /// @units: sats per 1000 vbytes
+    /// @notes:
+    ///   - Only relevant if [`NodeConfig::miner`] is `true`.
+    ///   - Requires [`BurnchainConfig::block_commit_replacement_fee_max_sats`].
+    ///   - Must be between 1 and [`MAX_BLOCK_COMMIT_FEE_RATE_SAT_PER_KVB`].
+    pub block_commit_fee_rate_sat_per_kvb: Option<u64>,
     /// The incremental amount (in sats/vByte) to add to the previous transaction's
     /// fee rate for RBF bitcoin transactions.
     /// ---
@@ -1682,6 +1718,8 @@ impl BurnchainConfig {
             max_rbf: DEFAULT_MAX_RBF_RATE,
             leader_key_tx_estimated_size: OP_TX_LEADER_KEY_ESTIM_SIZE,
             block_commit_tx_estimated_size: OP_TX_BLOCK_COMMIT_ESTIM_SIZE,
+            block_commit_replacement_fee_max_sats: None,
+            block_commit_fee_rate_sat_per_kvb: None,
             rbf_fee_increment: DEFAULT_RBF_FEE_RATE_INCREMENT,
             first_burn_block_height: None,
             first_burn_block_timestamp: None,
@@ -1695,6 +1733,28 @@ impl BurnchainConfig {
             wallet_name: None,
             fault_injection_burnchain_block_delay: 0,
             max_unspent_utxos: Some(1024),
+        }
+    }
+
+    /// Whether block commit fees are managed (see
+    /// [`BurnchainConfig::block_commit_replacement_fee_max_sats`]).
+    pub fn block_commit_fee_management_enabled(&self) -> bool {
+        self.block_commit_replacement_fee_max_sats.is_some()
+    }
+
+    fn validate_block_commit_fees(&self) -> Result<(), String> {
+        match (
+            self.block_commit_replacement_fee_max_sats,
+            self.block_commit_fee_rate_sat_per_kvb,
+        ) {
+            (None, None) => Ok(()),
+            (None, Some(_)) => Err("burnchain.block_commit_fee_rate_sat_per_kvb requires burnchain.block_commit_replacement_fee_max_sats".into()),
+            (Some(0), _) => Err("burnchain.block_commit_replacement_fee_max_sats must be greater than 0".into()),
+            (Some(_), _) if self.rbf_fee_increment != 0 => Err("burnchain.block_commit_replacement_fee_max_sats requires burnchain.rbf_fee_increment = 0".into()),
+            (Some(_), Some(rate)) if !(1..=MAX_BLOCK_COMMIT_FEE_RATE_SAT_PER_KVB).contains(&rate) => Err(format!(
+                "burnchain.block_commit_fee_rate_sat_per_kvb must be between 1 and {MAX_BLOCK_COMMIT_FEE_RATE_SAT_PER_KVB}"
+            )),
+            (Some(_), _) => Ok(()),
         }
     }
 
@@ -1736,6 +1796,7 @@ pub const EPOCH_CONFIG_3_3_0: &str = "3.3";
 pub const EPOCH_CONFIG_3_4_0: &str = "3.4";
 pub const EPOCH_CONFIG_4_0_0: &str = "4.0";
 pub const EPOCH_CONFIG_4_1_0: &str = "4.1";
+pub const EPOCH_CONFIG_4_2_0: &str = "4.2";
 
 #[derive(Clone, Deserialize, Default, Debug)]
 #[serde(deny_unknown_fields)]
@@ -1762,6 +1823,8 @@ pub struct BurnchainConfigFile {
     pub satoshis_per_byte: Option<u64>,
     pub leader_key_tx_estimated_size: Option<u64>,
     pub block_commit_tx_estimated_size: Option<u64>,
+    pub block_commit_replacement_fee_max_sats: Option<u64>,
+    pub block_commit_fee_rate_sat_per_kvb: Option<u64>,
     pub rbf_fee_increment: Option<u64>,
     pub max_rbf: Option<u64>,
     pub first_burn_block_height: Option<u64>,
@@ -1909,6 +1972,8 @@ impl BurnchainConfigFile {
             block_commit_tx_estimated_size: self
                 .block_commit_tx_estimated_size
                 .unwrap_or(default_burnchain_config.block_commit_tx_estimated_size),
+            block_commit_replacement_fee_max_sats: self.block_commit_replacement_fee_max_sats,
+            block_commit_fee_rate_sat_per_kvb: self.block_commit_fee_rate_sat_per_kvb,
             rbf_fee_increment: self
                 .rbf_fee_increment
                 .unwrap_or(default_burnchain_config.rbf_fee_increment),
@@ -1970,6 +2035,8 @@ impl BurnchainConfigFile {
                 return Err("First burn block parameters are not configurable in mainnet".into());
             }
         }
+
+        config.validate_block_commit_fees()?;
 
         if config.mode == "signet" && self.epochs.is_none() {
             config.epochs = Some(signet::default_epochs());
@@ -2131,6 +2198,11 @@ pub struct NodeConfig {
     /// address to expose internal metrics for scraping by a Prometheus instance.
     /// ---
     /// @default: `None` (Prometheus server disabled)
+    /// @notes:
+    ///   - WARNING: The metrics server does not limit the size of request headers,
+    ///     so a client that can reach it can make the node use unbounded memory.
+    ///     Bind it to a loopback or private interface, or restrict access with a
+    ///     firewall, so that only trusted scrapers can connect.
     pub prometheus_bind: Option<String>,
     /// Controls the timing of hash calculations for MARF trie nodes.
     /// - If `true`, hashes are calculated only when the MARF is flushed to disk
@@ -2153,6 +2225,28 @@ pub struct NodeConfig {
     ///   - Compression affects only the on-disk MARF representation; in-memory behavior
     ///     remains unchanged.
     pub marf_compress: bool,
+    /// SQLite VFS (OS interface layer) used to open every node database.
+    ///
+    /// Possible values:
+    /// - `"default"`: SQLite's platform default. Databases can be opened by several
+    ///   processes at once, and every WAL-mode transaction takes and releases file
+    ///   locks on the database and its `-shm` file.
+    /// - `"unix-excl"`: each database is locked exclusively by the node process for as
+    ///   long as it is open, and the WAL index lives in memory instead of a `-shm`
+    ///   file. Removes the per-transaction lock calls, which are expensive on network
+    ///   and clustered filesystems where each lock is a round trip to the storage.
+    /// ---
+    /// @default: `"default"`
+    /// @notes:
+    ///   - With `"unix-excl"`, no other process can open the node's databases while
+    ///     the node runs; offline tools such as `stacks-inspect` must run with the
+    ///     node stopped.
+    ///   - `"unix-excl"` is only available on unix platforms.
+    ///   - Does not change the on-disk format. Switching between values takes effect
+    ///     on restart and needs no migration.
+    /// @toml_example: |
+    ///   sqlite_vfs = "unix-excl"
+    pub sqlite_vfs: SqliteVfs,
     /// Sampling interval in seconds for the PoX synchronization watchdog thread
     /// (pre-Nakamoto). Determines how often the watchdog checked PoX state
     /// consistency in the Neon run loop.
@@ -2222,6 +2316,7 @@ pub struct NodeConfig {
     ///   - else: defaults to an empty list `[]`.
     /// @notes:
     ///   - Values are strings representing qualified contract identifiers.
+    ///   - The node accepts up to 255 distinct contracts, including automatically added signer and miner StackerDBs.
     /// @toml_example: |
     ///   stacker_dbs = [
     ///     "SP000000000000000000002Q6VF78.pox-3",
@@ -2247,10 +2342,12 @@ pub struct NodeConfig {
     /// @default: `None`
     pub pox_5_sbtc_contract: Option<QualifiedContractIdentifier>,
     /// Epoch 4.0 / PoX-5 scaffolding: the sBTC registry contract that
-    /// signer-set computation reads `get-current-aggregate-pubkey` from to
-    /// derive the per-cycle sBTC waterfall recipient. Devnet/test only;
-    /// different operators configuring different contracts will fork the
-    /// chain.
+    /// signer-set computation reads to derive the per-cycle sBTC waterfall
+    /// recipient: `get-current-aggregate-pubkey` in Epoch 4.0 (v1 deposit),
+    /// `get-current-signer-data` from Epoch 4.1 (v2 Taproot multisig
+    /// deposit, or the standard burn address if the registry does not return
+    /// a usable signer set). Devnet/test only; different operators configuring different
+    /// contracts will fork the chain.
     /// ---
     /// @default: `None`
     pub pox_5_sbtc_registry_contract: Option<QualifiedContractIdentifier>,
@@ -2517,6 +2614,7 @@ impl Default for NodeConfig {
             prometheus_bind: None,
             marf_defer_hashing: true,
             marf_compress: true,
+            sqlite_vfs: SqliteVfs::default(),
             pox_sync_sample_secs: 30,
             use_test_genesis_chainstate: None,
             fault_injection_block_push_fail_probability: None,
@@ -2577,6 +2675,27 @@ impl NodeConfig {
         if !self.stacker_dbs.contains(&miners_contract_id) {
             self.stacker_dbs.push(miners_contract_id);
         }
+    }
+
+    /// Limit the number of distinct StackerDB contracts, including built-in signer and miner contracts.
+    pub fn validate_stacker_dbs(&self, is_mainnet: bool) -> Result<(), String> {
+        let contracts: HashSet<_> = self.stacker_dbs.iter().collect();
+        let total = contracts.len();
+        if total <= STACKERDB_MAX_REPLICATED_DBS {
+            return Ok(());
+        }
+
+        let boot_issuer = StandardPrincipalData::from(boot_code_addr(is_mainnet));
+        let boot_dbs = contracts
+            .iter()
+            .filter(|contract_id| contract_id.issuer == boot_issuer)
+            .count();
+        Err(format!(
+            "node.stacker_dbs: a node can replicate at most {STACKERDB_MAX_REPLICATED_DBS} \
+             distinct StackerDBs, but {total} are configured ({boot_dbs} of them built-in signer and \
+             miner StackerDBs). Reduce the number of distinct contracts in node.stacker_dbs by at least {}.",
+            total - STACKERDB_MAX_REPLICATED_DBS
+        ))
     }
 
     fn default_neighbor(
@@ -3096,6 +3215,12 @@ pub struct MinerConfig {
     /// proposed, not from the empty sortition, so a run of empty sortitions cannot
     /// extend it. Once it elapses the proposal is presumed lost and the relayer issues a
     /// late `BlockFound`.
+    ///
+    /// The same wait applies when the relayer is about to extend the tenure into a new
+    /// burn view while a block this node proposed on the Stacks tip is still in flight:
+    /// it waits for that block to land or be rejected before extending, rather than
+    /// extending on the same parent. That wait is measured from the moment the relayer
+    /// would otherwise have extended.
     ///
     /// This only has to cover the signers aggregating signatures over a block this node
     /// has already proposed and pushing it back, which takes seconds.
@@ -3861,6 +3986,22 @@ pub struct ConnectionOptionsFile {
     /// @default: `0` (disabled)
     /// @units: bytes/second
     pub max_nakamoto_block_push_bandwidth: Option<u64>,
+
+    /// Maximum number of inbound p2p messages handled from a single peer in one
+    /// network pass. Messages beyond this stay queued and are handled in the next
+    /// pass. Zero disables the cap.
+    /// ---
+    /// @default: `64`
+    pub max_inbound_messages_per_pass: Option<usize>,
+
+    /// Maximum time spent handling inbound p2p messages in one network pass,
+    /// before the node moves on to the rest of the pass (inventory sync, block
+    /// downloads, StackerDB sync, ...). Peers not handled in time are handled
+    /// first in the next pass. Zero disables the limit.
+    /// ---
+    /// @default: `500`
+    /// @units: milliseconds
+    pub max_inbound_processing_ms: Option<u64>,
 }
 
 impl ConnectionOptionsFile {
@@ -4028,6 +4169,12 @@ impl ConnectionOptionsFile {
             max_nakamoto_block_push_bandwidth: self
                 .max_nakamoto_block_push_bandwidth
                 .unwrap_or(default.max_nakamoto_block_push_bandwidth),
+            max_inbound_messages_per_pass: self
+                .max_inbound_messages_per_pass
+                .unwrap_or(default.max_inbound_messages_per_pass),
+            max_inbound_processing_ms: self
+                .max_inbound_processing_ms
+                .unwrap_or(default.max_inbound_processing_ms),
             ..default
         })
     }
@@ -4059,6 +4206,7 @@ pub struct NodeConfigFile {
     pub marf_cache_strategy: Option<String>,
     pub marf_defer_hashing: Option<bool>,
     pub marf_compress: Option<bool>,
+    pub sqlite_vfs: Option<String>,
     pub pox_sync_sample_secs: Option<u64>,
     pub use_test_genesis_chainstate: Option<bool>,
     pub event_dispatcher_blocking: Option<bool>,
@@ -4077,8 +4225,8 @@ pub struct NodeConfigFile {
     pub pox_5_sbtc_contract: Option<String>,
     /// Epoch 4.0 / PoX-5 scaffolding: contract id (as `principal.contract-name`)
     /// of the sBTC registry contract from which signer-set computation reads
-    /// `get-current-aggregate-pubkey` to derive the per-cycle sBTC waterfall
-    /// recipient.
+    /// `get-current-aggregate-pubkey` (Epoch 4.0) or `get-current-signer-data`
+    /// (Epoch 4.1+) to derive the per-cycle sBTC waterfall recipient.
     pub pox_5_sbtc_registry_contract: Option<String>,
     /// Epoch 4.0 / PoX-5 scaffolding: principal (standard or contract) that
     /// pox-5 initializes the `bond-admin` data var to. Used to override the
@@ -4155,6 +4303,13 @@ impl NodeConfigFile {
             marf_compress: self
                 .marf_compress
                 .unwrap_or(default_node_config.marf_compress),
+            sqlite_vfs: match self.sqlite_vfs {
+                Some(vfs) => vfs
+                    .parse::<SqliteVfs>()
+                    .and_then(SqliteVfs::ensure_supported)
+                    .map_err(|e| format!("node.sqlite_vfs: {e}"))?,
+                None => default_node_config.sqlite_vfs,
+            },
             pox_sync_sample_secs: self
                 .pox_sync_sample_secs
                 .unwrap_or(default_node_config.pox_sync_sample_secs),
@@ -4639,9 +4794,6 @@ pub struct EventObserverConfigFile {
     /// any of the valid formats below will cause the node to panic on startup when
     /// parsing the configuration.
     ///
-    /// All observers, regardless of their `events_keys` configuration, implicitly
-    /// receive payloads on the `/attachments/new` endpoint.
-    ///
     /// Valid Event Keys:
     /// - `"*"`: Subscribes to a broad set of common events.
     ///   - Events delivered to:
@@ -4651,6 +4803,7 @@ pub struct EventObserverConfigFile {
     ///     - `/new_mempool_tx`: For new mempool transactions.
     ///     - `/drop_mempool_tx`: For dropped mempool transactions.
     ///     - `/new_burn_block`: For new burnchain blocks.
+    ///     - `/attachments/new`: For new AtlasDB attachments.
     ///   - Note: This key does NOT by itself subscribe to `/stackerdb_chunks` or `/proposal_response`.
     ///
     /// - `"stx"`: Subscribes to STX token operation events (transfer, mint, burn, lock).
@@ -4679,6 +4832,9 @@ pub struct EventObserverConfigFile {
     ///
     /// - `"block_proposal"`: Subscribes to block proposal response events (for Nakamoto consensus).
     ///   - Events delivered to: `/proposal_response`.
+    ///
+    /// - `"attachments"`: Subscribes to new AtlasDB attachment events.
+    ///   - Events delivered to: `/attachments/new`.
     ///
     /// - Smart Contract Event: Subscribes to a specific smart contract event.
     ///   - Format: `"{deployer_address}.{contract_name}::{event_name}"`
@@ -4772,6 +4928,7 @@ pub enum EventKeyType {
     MinedMicroblocks,
     StackerDBChunks,
     BlockProposal,
+    Attachments,
 }
 
 impl EventKeyType {
@@ -4802,6 +4959,10 @@ impl EventKeyType {
 
         if raw_key == "block_proposal" {
             return Some(EventKeyType::BlockProposal);
+        }
+
+        if raw_key == "attachments" {
+            return Some(EventKeyType::Attachments);
         }
 
         let comps: Vec<_> = raw_key.split("::").collect();
@@ -4883,6 +5044,58 @@ mod tests {
         }
     }
 
+    /// Repeated entries count once toward both the handshake limit and the built-in total.
+    #[rstest]
+    #[case(0)]
+    #[case(2)]
+    fn too_many_stacker_dbs_is_a_config_error(#[case] miner_entries: usize) {
+        let stacker_config = |configured: usize| {
+            Config::from_config_file(
+                ConfigFile {
+                    burnchain: Some(BurnchainConfigFile {
+                        mode: Some("nakamoto-neon".into()),
+                        ..Default::default()
+                    }),
+                    node: Some(NodeConfigFile {
+                        stacker: Some(true),
+                        stacker_dbs: Some(
+                            (0..configured)
+                                .map(|i| format!("SP8QPP8TVXYAXS1VFSERG978A6WKBF59NSYJQEMN.db-{i}"))
+                                .chain(
+                                    (0..miner_entries)
+                                        .map(|_| boot_code_id(MINERS_NAME, false).to_string()),
+                                )
+                                .collect(),
+                        ),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                false,
+            )
+        };
+
+        let mut boot_dbs = NodeConfig::default();
+        boot_dbs.add_miner_stackerdb(false);
+        boot_dbs.add_signers_stackerdbs(false);
+        let built_in = boot_dbs.stacker_dbs.len();
+        let room = STACKERDB_MAX_REPLICATED_DBS - built_in;
+
+        stacker_config(room).unwrap();
+
+        let err = stacker_config(room + 1).unwrap_err();
+        assert!(
+            err.contains(&format!("256 are configured ({built_in} of them built-in")),
+            "{err}"
+        );
+        assert!(
+            err.contains(
+                "Reduce the number of distinct contracts in node.stacker_dbs by at least 1."
+            ),
+            "{err}"
+        );
+    }
+
     /// Resolve signet defaults and overrides without parsing TOML or resolving bootstrap peers.
     fn signet_config(burnchain: BurnchainConfigFile) -> Config {
         Config::from_config_file(
@@ -4935,6 +5148,10 @@ mod tests {
         );
         assert_eq!(
             epochs.get(StacksEpochId::Epoch41).unwrap().start_height,
+            STACKS_EPOCH_MAX
+        );
+        assert_eq!(
+            epochs.get(StacksEpochId::Epoch42).unwrap().start_height,
             STACKS_EPOCH_MAX
         );
         assert_eq!(burnchain.first_block_hash.to_hex(), signet::GENESIS_HASH);
@@ -5107,10 +5324,9 @@ mod tests {
             "Invalid path: No such file or directory (os error 2)".to_string(),
             ConfigFile::from_path("some_path").unwrap_err()
         );
-        assert_eq!(
-            "Invalid toml: unexpected character found: `/` at line 1 column 1".to_string(),
-            ConfigFile::from_str("//[node]").unwrap_err()
-        );
+        let err = ConfigFile::from_str("//[node]").unwrap_err();
+        assert!(err.starts_with("Invalid toml: TOML parse error at line 1, column 3"));
+        assert!(err.contains("key with no value, expected `=`"));
         assert!(ConfigFile::from_str("").is_ok());
     }
 
@@ -5228,6 +5444,58 @@ mod tests {
                 "miner.block_reward_recipient has a contract name longer than 40 bytes",
                 result.unwrap_err()
             );
+        }
+    }
+
+    #[rstest]
+    #[case::unset("", None)]
+    #[case::cap_only(
+        "rbf_fee_increment = 0\nblock_commit_replacement_fee_max_sats = 10000",
+        None
+    )]
+    #[case::cap_and_rate(
+        "rbf_fee_increment = 0\nblock_commit_replacement_fee_max_sats = 10000\nblock_commit_fee_rate_sat_per_kvb = 100000",
+        None
+    )]
+    #[case::rate_without_cap(
+        "block_commit_fee_rate_sat_per_kvb = 1300",
+        Some("burnchain.block_commit_fee_rate_sat_per_kvb requires burnchain.block_commit_replacement_fee_max_sats")
+    )]
+    #[case::zero_cap(
+        "rbf_fee_increment = 0\nblock_commit_replacement_fee_max_sats = 0",
+        Some("burnchain.block_commit_replacement_fee_max_sats must be greater than 0")
+    )]
+    #[case::nonzero_increment(
+        "rbf_fee_increment = 5\nblock_commit_replacement_fee_max_sats = 10000",
+        Some("burnchain.block_commit_replacement_fee_max_sats requires burnchain.rbf_fee_increment = 0")
+    )]
+    #[case::default_increment(
+        "block_commit_replacement_fee_max_sats = 10000",
+        Some("burnchain.block_commit_replacement_fee_max_sats requires burnchain.rbf_fee_increment = 0")
+    )]
+    #[case::zero_rate(
+        "rbf_fee_increment = 0\nblock_commit_replacement_fee_max_sats = 10000\nblock_commit_fee_rate_sat_per_kvb = 0",
+        Some("burnchain.block_commit_fee_rate_sat_per_kvb must be between 1 and 100000")
+    )]
+    #[case::rate_too_high(
+        "rbf_fee_increment = 0\nblock_commit_replacement_fee_max_sats = 10000\nblock_commit_fee_rate_sat_per_kvb = 100001",
+        Some("burnchain.block_commit_fee_rate_sat_per_kvb must be between 1 and 100000")
+    )]
+    fn test_block_commit_fee_management_validation(
+        #[case] fields: &str,
+        #[case] expected_err: Option<&str>,
+    ) {
+        let config = format!("[burnchain]\nmode = \"krypton\"\n{fields}");
+        let result = Config::from_config_file(ConfigFile::from_str(&config).unwrap(), false);
+        match expected_err {
+            None => assert_eq!(
+                result
+                    .unwrap()
+                    .burnchain
+                    .block_commit_fee_management_enabled(),
+                !fields.is_empty()
+            ),
+            Some(err) => assert_eq!(err, result.unwrap_err()),
         }
     }
 
@@ -5498,7 +5766,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5511,7 +5780,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5524,7 +5794,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5537,7 +5808,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 5, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5550,7 +5822,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5563,7 +5836,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 5, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5575,7 +5849,8 @@ mod tests {
             "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5589,7 +5864,8 @@ mod tests {
             )
             .unwrap_err();
             println!("{err}");
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 13"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
 
         {
@@ -5601,7 +5877,8 @@ mod tests {
                 "#,
             )
             .unwrap_err();
-            assert!(err.starts_with("Invalid toml: unknown field `unknown_field`"));
+            assert!(err.starts_with("Invalid toml: TOML parse error at line 4, column 17"));
+            assert!(err.contains("unknown field `unknown_field`"));
         }
     }
 
@@ -5836,6 +6113,84 @@ mod tests {
     }
 
     #[test]
+    fn test_load_node_sqlite_vfs_config() {
+        let config = utils::config_from_valid_string(
+            r#"
+                [burnchain]
+                mode = "krypton"
+                [node]
+                "#,
+        );
+        assert_eq!(config.node.sqlite_vfs, SqliteVfs::Default, "default VFS");
+
+        let config = utils::config_from_valid_string(
+            r#"
+                [burnchain]
+                mode = "krypton"
+                [node]
+                sqlite_vfs = "default"
+                "#,
+        );
+        assert_eq!(
+            config.node.sqlite_vfs,
+            SqliteVfs::Default,
+            "explicit default"
+        );
+
+        #[cfg(unix)]
+        {
+            let config = utils::config_from_valid_string(
+                r#"
+                    [burnchain]
+                    mode = "krypton"
+                    [node]
+                    sqlite_vfs = "unix-excl"
+                    "#,
+            );
+            assert_eq!(config.node.sqlite_vfs, SqliteVfs::UnixExcl, "unix-excl");
+        }
+
+        #[cfg(not(unix))]
+        {
+            let err = Config::from_config_file(
+                ConfigFile::from_str(
+                    r#"
+                    [burnchain]
+                    mode = "krypton"
+                    [node]
+                    sqlite_vfs = "unix-excl"
+                    "#,
+                )
+                .unwrap(),
+                false,
+            )
+            .unwrap_err();
+            assert_eq!(
+                err, "node.sqlite_vfs: SQLite VFS 'unix-excl' is only available on unix platforms",
+                "unix-excl rejected off unix"
+            );
+        }
+
+        let err = Config::from_config_file(
+            ConfigFile::from_str(
+                r#"
+                [burnchain]
+                mode = "krypton"
+                [node]
+                sqlite_vfs = "unix-shared"
+                "#,
+            )
+            .unwrap(),
+            false,
+        )
+        .unwrap_err();
+        assert!(
+            err.starts_with("node.sqlite_vfs: unknown SQLite VFS 'unix-shared'"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
     fn test_burnchain_mode_required() {
         // No `[burnchain]` section at all is rejected.
         let err = Config::from_config_file(
@@ -5883,6 +6238,15 @@ mod tests {
         )
         .expect("config with explicit burnchain.mode should parse");
         assert_eq!(config.burnchain.mode, "krypton");
+    }
+
+    /// `"attachments"` parses to its own event key.
+    #[test]
+    fn test_attachments_event_key() {
+        assert_eq!(
+            EventKeyType::from_string("attachments"),
+            Some(EventKeyType::Attachments)
+        );
     }
 
     /// Modes without a run loop fail config validation instead of panicking in
@@ -5940,6 +6304,45 @@ mod tests {
             30,
             config.connection_options.max_nakamoto_block_push_bandwidth,
         );
+    }
+
+    #[test]
+    fn test_load_inbound_limit_fields_config() {
+        // check defaults for omitted fields
+        let config = utils::config_from_valid_string(
+            r#"
+            [burnchain]
+            mode = "krypton"
+            "#,
+        );
+        assert_eq!(64, config.connection_options.max_inbound_messages_per_pass);
+        assert_eq!(500, config.connection_options.max_inbound_processing_ms);
+
+        // check values for configured fields
+        let config = utils::config_from_valid_string(
+            r#"
+            [burnchain]
+            mode = "krypton"
+            [connection_options]
+            max_inbound_messages_per_pass = 10
+            max_inbound_processing_ms = 20
+            "#,
+        );
+        assert_eq!(10, config.connection_options.max_inbound_messages_per_pass);
+        assert_eq!(20, config.connection_options.max_inbound_processing_ms);
+
+        // zero disables the limits
+        let config = utils::config_from_valid_string(
+            r#"
+            [burnchain]
+            mode = "krypton"
+            [connection_options]
+            max_inbound_messages_per_pass = 0
+            max_inbound_processing_ms = 0
+            "#,
+        );
+        assert_eq!(0, config.connection_options.max_inbound_messages_per_pass);
+        assert_eq!(0, config.connection_options.max_inbound_processing_ms);
     }
 
     /// There are three different ways to start a node with a default config:

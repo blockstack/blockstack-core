@@ -14,14 +14,10 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
 use std::collections::{HashMap, HashSet};
-#[cfg(any(test, feature = "testing"))]
-use std::sync::LazyLock;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use blockstack_lib::chainstate::burn::ConsensusHashExtensions;
 use blockstack_lib::util_lib::db::Error as DBError;
-#[cfg(any(test, feature = "testing"))]
-use clarity::util::tests::TestFlag;
 use libsigner::v0::messages::{
     MessageSlotID, SignerMessage, StateMachineUpdate as StateMachineUpdateMessage,
     StateMachineUpdateContent, StateMachineUpdateMinerState,
@@ -31,8 +27,6 @@ use serde::{Deserialize, Serialize};
 use stacks_common::codec::Error as CodecError;
 use stacks_common::types::chainstate::{ConsensusHash, StacksBlockId};
 use stacks_common::util::hash::Hash160;
-#[cfg(any(test, feature = "testing"))]
-use stacks_common::util::secp256k1::Secp256k1PublicKey;
 use stacks_common::{debug, info, warn};
 
 use crate::chainstate::v1::{SortitionMinerStatus, SortitionsView};
@@ -46,11 +40,6 @@ use crate::signerdb::SignerDb;
 pub static SUPPORTED_SIGNER_PROTOCOL_VERSION: u64 = 2;
 /// The version at which global signer state activates
 pub static GLOBAL_SIGNER_STATE_ACTIVATION_VERSION: u64 = 2;
-
-/// Vec of pubkeys that should ignore checking for a bitcoin fork
-#[cfg(any(test, feature = "testing"))]
-pub static TEST_IGNORE_BITCOIN_FORK_PUBKEYS: LazyLock<TestFlag<Vec<Secp256k1PublicKey>>> =
-    LazyLock::new(TestFlag::default);
 
 /// The local signer state machine
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -943,6 +932,26 @@ impl LocalStateMachine {
         }
     }
 
+    /// The sortitions whose tenure a signer may capitulate to: the current sortition, and the
+    /// last sortition while the canonical Stacks tip is still in its tenure.
+    fn get_capitulation_sortitions(
+        client: &StacksClient,
+    ) -> Result<Vec<SortitionData>, SignerChainstateError> {
+        let CurrentAndLastSortition {
+            current_sortition,
+            last_sortition,
+        } = client.get_current_and_last_sortition()?;
+        let stacks_tip_ch = client.get_peer_info()?.stacks_tip_consensus_hash;
+        let mut sortitions = vec![SortitionData::try_from(current_sortition)?];
+        if let Some(last_sortition) = last_sortition
+            .and_then(|val| SortitionData::try_from(val).ok())
+            .filter(|data| data.consensus_hash == stacks_tip_ch)
+        {
+            sortitions.push(last_sortition);
+        }
+        Ok(sortitions)
+    }
+
     /// Determines whether a signer with the `local_address` and `local_update` should capitulate
     /// its current miner view to a new state. This is not necessarily the same as the current global
     /// view of the miner as it is up to signers to capitulate before this becomes the finalized view.
@@ -981,6 +990,14 @@ impl LocalStateMachine {
             return None;
         }
 
+        let capitulation_sortitions = match Self::get_capitulation_sortitions(stacks_client) {
+            Ok(sortitions) => sortitions,
+            Err(e) => {
+                warn!("Signer State: Failed to fetch sortitions. Cannot capitulate."; "err" => ?e);
+                return None;
+            }
+        };
+
         let mut miners = HashMap::new();
         let mut potential_matches = HashSet::new();
 
@@ -994,6 +1011,7 @@ impl LocalStateMachine {
             }
             let miner_state = update.content.current_miner();
             let StateMachineUpdateMinerState::ActiveMiner {
+                current_miner_pkh,
                 tenure_id,
                 parent_tenure_last_block_height,
                 parent_tenure_id,
@@ -1015,6 +1033,20 @@ impl LocalStateMachine {
                 .get_globally_accepted_block_count_in_tenure(tenure_id)
                 .unwrap_or(0);
             if nmb_blocks == 0 && !eval.reached_agreement(*entry) {
+                continue;
+            }
+
+            // Only capitulate to the current sortition, or to the last sortition while the
+            // canonical tip is in its tenure, as our node describes them.
+            if !capitulation_sortitions.iter().any(|sortition| {
+                &sortition.consensus_hash == tenure_id
+                    && &sortition.miner_pkh == current_miner_pkh
+                    && &sortition.parent_tenure_id == parent_tenure_id
+            }) {
+                debug!(
+                    "Signer State: A threshold number of signers have an active miner view of a tenure that cannot be extended. Ignoring.";
+                    "tenure_id" => %tenure_id,
+                );
                 continue;
             }
 

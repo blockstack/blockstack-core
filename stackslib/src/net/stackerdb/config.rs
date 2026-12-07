@@ -14,28 +14,31 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-/// This file implements the interface to the StackerDB smart contract for loading the DB's config.
-/// The smart contract must conform to this trait:
-///
-/// ```clarity,ignore
-/// ;; Any StackerDB smart contract must conform to this trait.
-/// (define-trait stackerdb-trait
-///
-///     ;; Get the list of (signer, num-slots) that make up this DB
-///     (define-public (stackerdb-get-signer-slots) (response (list 4096 { signer: principal, num-slots: uint }) uint))
-///
-///     ;; Get the control metadata for this DB
-///     (define-public (stackerdb-get-config)
-///         (response {
-///             chunk-size: uint,
-///             write-freq: uint,
-///             max-writes: uint,
-///             max-neighbors: uint,
-///             hint-replicas: (list 128 { addr: (list 16 uint), port: uint, public-key-hash: (buff 20) })
-///         },
-///         uint))
-/// )
-/// ```
+//! This file implements the interface to the StackerDB smart contract for loading the DB's config.
+//! The smart contract must conform to this trait:
+//!
+//! ```clarity,ignore
+//! ;; Any StackerDB smart contract must conform to this trait.
+//! (define-trait stackerdb-trait
+//!
+//!     ;; Get the list of (signer, num-slots) that make up this DB
+//!     (define-public (stackerdb-get-signer-slots) (response (list 4096 { signer: principal, num-slots: uint }) uint))
+//!
+//!     ;; Get the control metadata for this DB
+//!     (define-public (stackerdb-get-config)
+//!         (response {
+//!             chunk-size: uint,
+//!             write-freq: uint,
+//!             max-writes: uint,
+//!             max-neighbors: uint,
+//!             hint-replicas: (list 128 { addr: (list 16 uint), port: uint, public-key-hash: (buff 20) })
+//!         },
+//!         uint))
+//! )
+//! ```
+
+use std::sync::LazyLock;
+
 use clarity::vm::analysis::ContractAnalysis;
 use clarity::vm::clarity::ClarityConnection;
 use clarity::vm::database::BurnStateDB;
@@ -44,7 +47,6 @@ use clarity::vm::types::{
     SequenceSubtype, TupleTypeSignature, TypeSignature, Value as ClarityValue,
 };
 use clarity::vm::ClarityName;
-use lazy_static::lazy_static;
 use stacks_common::types::chainstate::{StacksAddress, StacksBlockId};
 use stacks_common::types::net::PeerAddress;
 use stacks_common::types::StacksEpochId;
@@ -61,59 +63,98 @@ use crate::net::{Error as NetError, NeighborAddress};
 
 const MAX_HINT_REPLICAS: u32 = 128;
 
-lazy_static! {
-    pub static ref REQUIRED_FUNCTIONS: [(ClarityName, Vec<TypeSignature>, TypeSignature); 2] = [
-        (
-            ClarityName::from_literal(STACKERDB_SLOTS_FUNCTION),
-            vec![],
-            TypeSignature::new_response(
-                ListTypeData::new_list(
-                    TupleTypeSignature::try_from(vec![
-                        (ClarityName::from_literal("signer"), TypeSignature::PrincipalType),
-                        (ClarityName::from_literal("num-slots"), TypeSignature::UIntType)
-                    ])
-                    .expect("FATAL: failed to construct signer list type")
+pub static REQUIRED_FUNCTIONS: LazyLock<[(ClarityName, Vec<TypeSignature>, TypeSignature); 2]> =
+    LazyLock::new(|| {
+        [
+            (
+                ClarityName::from_literal(STACKERDB_SLOTS_FUNCTION),
+                vec![],
+                TypeSignature::new_response(
+                    ListTypeData::new_list(
+                        TupleTypeSignature::try_from(vec![
+                            (
+                                ClarityName::from_literal("signer"),
+                                TypeSignature::PrincipalType,
+                            ),
+                            (
+                                ClarityName::from_literal("num-slots"),
+                                TypeSignature::UIntType,
+                            ),
+                        ])
+                        .expect("FATAL: failed to construct signer list type")
+                        .into(),
+                        STACKERDB_PAGE_LIST_MAX,
+                    )
+                    .expect("FATAL: could not construct signer list type")
                     .into(),
-                    STACKERDB_PAGE_LIST_MAX
+                    TypeSignature::UIntType,
                 )
-                .expect("FATAL: could not construct signer list type")
-                .into(),
-                TypeSignature::UIntType
-            ).expect("FATAL: failed to construct response with signer slots"),
-        ),
-        (
-            ClarityName::from_literal(STACKERDB_CONFIG_FUNCTION),
-            vec![],
-            TypeSignature::new_response(
-                TypeSignature::TupleType(
-                    TupleTypeSignature::try_from(vec![
-                        (ClarityName::from_literal("chunk-size"), TypeSignature::UIntType),
-                        (ClarityName::from_literal("write-freq"), TypeSignature::UIntType),
-                        (ClarityName::from_literal("max-writes"), TypeSignature::UIntType),
-                        (ClarityName::from_literal("max-neighbors"), TypeSignature::UIntType),
-                        (ClarityName::from_literal("hint-replicas"), ListTypeData::new_list(
-                            TypeSignature::TupleType(
-                                TupleTypeSignature::try_from(vec![
-                                    (ClarityName::from_literal("addr"), ListTypeData::new_list(TypeSignature::UIntType, 16)
-                                        .expect("FATAL: invalid IP address list")
-                                        .into()),
-                                    (ClarityName::from_literal("port"), TypeSignature::UIntType),
-                                    (ClarityName::from_literal("public-key-hash"),
-                                        // can't use BUFF_20 here because it's also in a
-                                        // lazy_static! block
-                                        TypeSignature::SequenceType(SequenceSubtype::BufferType(BufferLength::try_from(20u32).expect("FATAL: could not create (buff 20)"))))
-                                ])
-                                .expect("FATAL: unable to construct hint-replicas type")
-                                ),
-                            MAX_HINT_REPLICAS)
-                            .expect("FATAL: failed to construct hint-replicas list type")
-                            .into())
-                    ]).expect("FATAL: unable to construct config type")),
-                TypeSignature::UIntType
-            ).expect("FATAL: unable to construct config response type")
-        )
-    ];
-}
+                .expect("FATAL: failed to construct response with signer slots"),
+            ),
+            (
+                ClarityName::from_literal(STACKERDB_CONFIG_FUNCTION),
+                vec![],
+                TypeSignature::new_response(
+                    TypeSignature::TupleType(
+                        TupleTypeSignature::try_from(vec![
+                            (
+                                ClarityName::from_literal("chunk-size"),
+                                TypeSignature::UIntType,
+                            ),
+                            (
+                                ClarityName::from_literal("write-freq"),
+                                TypeSignature::UIntType,
+                            ),
+                            (
+                                ClarityName::from_literal("max-writes"),
+                                TypeSignature::UIntType,
+                            ),
+                            (
+                                ClarityName::from_literal("max-neighbors"),
+                                TypeSignature::UIntType,
+                            ),
+                            (
+                                ClarityName::from_literal("hint-replicas"),
+                                ListTypeData::new_list(
+                                    TypeSignature::TupleType(
+                                        TupleTypeSignature::try_from(vec![
+                                            (
+                                                ClarityName::from_literal("addr"),
+                                                ListTypeData::new_list(TypeSignature::UIntType, 16)
+                                                    .expect("FATAL: invalid IP address list")
+                                                    .into(),
+                                            ),
+                                            (
+                                                ClarityName::from_literal("port"),
+                                                TypeSignature::UIntType,
+                                            ),
+                                            (
+                                                ClarityName::from_literal("public-key-hash"),
+                                                TypeSignature::SequenceType(
+                                                    SequenceSubtype::BufferType(
+                                                        BufferLength::try_from(20u32).expect(
+                                                            "FATAL: could not create (buff 20)",
+                                                        ),
+                                                    ),
+                                                ),
+                                            ),
+                                        ])
+                                        .expect("FATAL: unable to construct hint-replicas type"),
+                                    ),
+                                    MAX_HINT_REPLICAS,
+                                )
+                                .expect("FATAL: failed to construct hint-replicas list type")
+                                .into(),
+                            ),
+                        ])
+                        .expect("FATAL: unable to construct config type"),
+                    ),
+                    TypeSignature::UIntType,
+                )
+                .expect("FATAL: unable to construct config response type"),
+            ),
+        ]
+    });
 
 impl StackerDBConfig {
     /// Check that a smart contract is consistent with being a StackerDB controller.

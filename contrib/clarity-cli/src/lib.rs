@@ -16,6 +16,7 @@
 
 use std::io::{Read as _, Write};
 use std::path::PathBuf;
+use std::sync::LazyLock;
 use std::{fs, io};
 
 use clarity::vm::analysis::contract_interface_builder::build_contract_interface;
@@ -35,7 +36,6 @@ use clarity::vm::{
     ClarityVersion, ContractContext, ContractName, SymbolicExpression, Value, analysis, ast,
     eval_all,
 };
-use lazy_static::lazy_static;
 use rand::Rng;
 use rusqlite::{Connection, OpenFlags};
 use serde::Deserialize;
@@ -63,32 +63,36 @@ use stackslib::core::{BLOCK_LIMIT_MAINNET_205, BLOCK_LIMIT_REGTEST_20, StacksEpo
 use stackslib::util_lib::boot::{boot_code_addr, boot_code_id};
 use stackslib::util_lib::db::{FromColumn, sqlite_open};
 
-lazy_static! {
-    pub static ref STACKS_BOOT_CODE_MAINNET_2_1: [(&'static str, &'static str); 10] = [
-        ("pox", &BOOT_CODE_POX_MAINNET),
-        ("lockup", BOOT_CODE_LOCKUP),
-        ("costs", BOOT_CODE_COSTS),
-        ("cost-voting", BOOT_CODE_COST_VOTING_MAINNET),
-        ("bns", BOOT_CODE_BNS),
-        ("genesis", BOOT_CODE_GENESIS),
-        ("costs-2", BOOT_CODE_COSTS_2),
-        ("pox-2", &POX_2_MAINNET_CODE),
-        ("costs-3", BOOT_CODE_COSTS_3),
-        ("costs-4", BOOT_CODE_COSTS_4),
-    ];
-    pub static ref STACKS_BOOT_CODE_TESTNET_2_1: [(&'static str, &'static str); 10] = [
-        ("pox", &BOOT_CODE_POX_TESTNET),
-        ("lockup", BOOT_CODE_LOCKUP),
-        ("costs", BOOT_CODE_COSTS),
-        ("cost-voting", &BOOT_CODE_COST_VOTING_TESTNET),
-        ("bns", BOOT_CODE_BNS),
-        ("genesis", BOOT_CODE_GENESIS),
-        ("costs-2", BOOT_CODE_COSTS_2_TESTNET),
-        ("pox-2", &POX_2_TESTNET_CODE),
-        ("costs-3", BOOT_CODE_COSTS_3),
-        ("costs-4", BOOT_CODE_COSTS_4),
-    ];
-}
+pub static STACKS_BOOT_CODE_MAINNET_2_1: LazyLock<[(&'static str, &'static str); 10]> =
+    LazyLock::new(|| {
+        [
+            ("pox", &BOOT_CODE_POX_MAINNET),
+            ("lockup", BOOT_CODE_LOCKUP),
+            ("costs", BOOT_CODE_COSTS),
+            ("cost-voting", BOOT_CODE_COST_VOTING_MAINNET),
+            ("bns", BOOT_CODE_BNS),
+            ("genesis", BOOT_CODE_GENESIS),
+            ("costs-2", BOOT_CODE_COSTS_2),
+            ("pox-2", &POX_2_MAINNET_CODE),
+            ("costs-3", BOOT_CODE_COSTS_3),
+            ("costs-4", BOOT_CODE_COSTS_4),
+        ]
+    });
+pub static STACKS_BOOT_CODE_TESTNET_2_1: LazyLock<[(&'static str, &'static str); 10]> =
+    LazyLock::new(|| {
+        [
+            ("pox", &BOOT_CODE_POX_TESTNET),
+            ("lockup", BOOT_CODE_LOCKUP),
+            ("costs", BOOT_CODE_COSTS),
+            ("cost-voting", &BOOT_CODE_COST_VOTING_TESTNET),
+            ("bns", BOOT_CODE_BNS),
+            ("genesis", BOOT_CODE_GENESIS),
+            ("costs-2", BOOT_CODE_COSTS_2_TESTNET),
+            ("pox-2", &POX_2_TESTNET_CODE),
+            ("costs-3", BOOT_CODE_COSTS_3),
+            ("costs-4", BOOT_CODE_COSTS_4),
+        ]
+    });
 
 #[cfg(test)]
 macro_rules! panic_test {
@@ -879,10 +883,10 @@ fn install_boot_code<C: ClarityStorage>(
     };
 
     let params = vec![
-        SymbolicExpression::atom_value(Value::UInt(0)), // first burnchain block height
-        SymbolicExpression::atom_value(Value::UInt(pox_params.prepare_length as u128)),
-        SymbolicExpression::atom_value(Value::UInt(pox_params.reward_cycle_length as u128)),
-        SymbolicExpression::atom_value(Value::UInt(pox_params.pox_rejection_fraction as u128)),
+        Value::UInt(0), // first burnchain block height
+        Value::UInt(pox_params.prepare_length as u128),
+        Value::UInt(pox_params.reward_cycle_length as u128),
+        Value::UInt(pox_params.pox_rejection_fraction as u128),
     ];
 
     let db = marf.get_clarity_db(header_db, &NULL_BURN_STATE_DB);
@@ -893,7 +897,7 @@ fn install_boot_code<C: ClarityStorage>(
             None,
             pox_contract,
             "set-burnchain-parameters",
-            params.as_slice(),
+            params,
         )
         .unwrap();
 }
@@ -1532,7 +1536,7 @@ pub fn execute_execute(
     contract_identifier: &QualifiedContractIdentifier,
     tx_name: &str,
     sender: PrincipalData,
-    arguments: &[SymbolicExpression],
+    arguments: Vec<Value>,
     costs: bool,
     assets: bool,
     epoch: StacksEpochId,
@@ -1905,13 +1909,13 @@ mod test {
         )
         .expect("Failed to parse argument")
         .expect("Failed to get value from argument");
-        let arguments = vec![SymbolicExpression::atom_value(arg_parsed)];
+        let arguments = vec![arg_parsed];
         let (exit, result) = execute_execute(
             &db_name,
             &contract_id,
             "mint!",
             sender,
-            &arguments,
+            arguments,
             false,
             false,
             DEFAULT_CLI_EPOCH,

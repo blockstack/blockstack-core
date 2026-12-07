@@ -153,7 +153,6 @@ jobs:
       - name: Checkout
         uses: $/.github/wrappers/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
           fetch-depth: 0
 
       # Quick diff scan: detect whether the PR introduces any new proptest test
@@ -206,7 +205,6 @@ jobs:
       - name: Checkout the latest code
         uses: $/.github/wrappers/checkout
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
           sparse-checkout: |
             .github
 
@@ -272,8 +270,6 @@ jobs:
       - name: Checkout the latest code
         id: git_checkout
         uses: $/.github/wrappers/checkout
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.ref }}
      
      # Create Nextest archive artifact
       - name: Create Nextest Archive Artifact
@@ -344,13 +340,14 @@ jobs:
       #
       # This is always a full compile: the Cargo cache was built with 
       # cargo-llvm-cov so its fingerprints never match this list-only build
-      # and there is nothing to reuse. RUSTFLAGS only allows warnings here — the
-      # job-wide `-D warnings` would otherwise turn a benign warning into a hard
-      # error and leave an empty list.
+      # and there is nothing to reuse. CARGO_BUILD_WARNINGS only allows warnings
+      # here — the job-wide `deny` (from the `setup-rust-toolchain` defaults)
+      # would otherwise turn a benign warning into a hard error and leave an
+      # empty list.
       - name: List BASE branch tests
         env:
           BASE_REF: ${{ github.event.pull_request.base.ref || inputs.base_ref }}
-          RUSTFLAGS: "-A warnings"
+          CARGO_BUILD_WARNINGS: "allow"
         shell: bash
         run: |
           echo "Base branch: $BASE_REF"

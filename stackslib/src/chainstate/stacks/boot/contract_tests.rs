@@ -13,19 +13,19 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::ops::Deref;
+use std::sync::LazyLock;
 
 use clarity::util::get_epoch_time_secs;
 use clarity::vm::clarity::TransactionConnection;
-use clarity::vm::contexts::OwnedEnvironment;
+use clarity::vm::contexts::{CalleeFilter, OwnedEnvironment};
 use clarity::vm::database::*;
 use clarity::vm::errors::{RuntimeCheckErrorKind, StaticCheckErrorKind, VmExecutionError};
 use clarity::vm::resource_limiter::ResourceBudget;
-use clarity::vm::test_util::{execute, symbols_from_values, TEST_BURN_STATE_DB, TEST_HEADER_DB};
+use clarity::vm::test_util::{execute, TEST_BURN_STATE_DB, TEST_HEADER_DB};
 use clarity::vm::types::{
     PrincipalData, QualifiedContractIdentifier, StandardPrincipalData, TupleData, Value,
 };
 use clarity::vm::version::ClarityVersion;
-use lazy_static::lazy_static;
 use stacks_common::address::AddressHashMode;
 use stacks_common::types::chainstate::{
     BlockHeaderHash, BurnchainHeaderHash, SortitionId, StacksAddress, StacksBlockId, VRFSeed,
@@ -54,33 +54,42 @@ use crate::util_lib::boot::{boot_code_addr, boot_code_id};
 
 const USTX_PER_HOLDER: u128 = 1_000_000;
 
-lazy_static! {
-    pub static ref FIRST_INDEX_BLOCK_HASH: StacksBlockId = StacksBlockHeader::make_index_block_hash(
+pub static FIRST_INDEX_BLOCK_HASH: LazyLock<StacksBlockId> = LazyLock::new(|| {
+    StacksBlockHeader::make_index_block_hash(
         &FIRST_BURNCHAIN_CONSENSUS_HASH,
-        &FIRST_STACKS_BLOCK_HASH
-    );
-    pub static ref POX_CONTRACT_TESTNET: QualifiedContractIdentifier = boot_code_id("pox", false);
-    pub static ref POX_2_CONTRACT_TESTNET: QualifiedContractIdentifier =
-        boot_code_id("pox-2", false);
-    pub static ref USER_KEYS: Vec<StacksPrivateKey> =
-        (0..50).map(|_| StacksPrivateKey::random()).collect();
-    pub static ref POX_ADDRS: Vec<Value> = (0..50u64)
-        .map(|ix| execute(&format!(
-            "{{ version: 0x00, hashbytes: 0x000000000000000000000000{} }}",
-            &to_hex(&ix.to_le_bytes())
-        )))
-        .collect();
-    pub static ref MINER_KEY: StacksPrivateKey = StacksPrivateKey::random();
-    pub static ref MINER_ADDR: StacksAddress = StacksAddress::from_public_keys(
+        &FIRST_STACKS_BLOCK_HASH,
+    )
+});
+pub static POX_CONTRACT_TESTNET: LazyLock<QualifiedContractIdentifier> =
+    LazyLock::new(|| boot_code_id("pox", false));
+pub static POX_2_CONTRACT_TESTNET: LazyLock<QualifiedContractIdentifier> =
+    LazyLock::new(|| boot_code_id("pox-2", false));
+pub static USER_KEYS: LazyLock<Vec<StacksPrivateKey>> =
+    LazyLock::new(|| (0..50).map(|_| StacksPrivateKey::random()).collect());
+pub static POX_ADDRS: LazyLock<Vec<Value>> = LazyLock::new(|| {
+    (0..50u64)
+        .map(|ix| {
+            execute(&format!(
+                "{{ version: 0x00, hashbytes: 0x000000000000000000000000{} }}",
+                &to_hex(&ix.to_le_bytes())
+            ))
+        })
+        .collect()
+});
+pub static MINER_KEY: LazyLock<StacksPrivateKey> = LazyLock::new(StacksPrivateKey::random);
+pub static MINER_ADDR: LazyLock<StacksAddress> = LazyLock::new(|| {
+    StacksAddress::from_public_keys(
         C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
         &AddressHashMode::SerializeP2PKH,
         1,
         &vec![StacksPublicKey::from_private(&MINER_KEY.clone())],
     )
-    .unwrap();
-    static ref LIQUID_SUPPLY: u128 = USTX_PER_HOLDER * (POX_ADDRS.len() as u128);
-    static ref MIN_THRESHOLD: u128 = *LIQUID_SUPPLY / super::test::TESTNET_STACKING_THRESHOLD_25;
-}
+    .unwrap()
+});
+static LIQUID_SUPPLY: LazyLock<u128> =
+    LazyLock::new(|| USTX_PER_HOLDER * (POX_ADDRS.len() as u128));
+static MIN_THRESHOLD: LazyLock<u128> =
+    LazyLock::new(|| *LIQUID_SUPPLY / super::test::TESTNET_STACKING_THRESHOLD_25);
 
 pub struct ClarityTestSim {
     marf: MarfedKV,
@@ -680,12 +689,12 @@ fn pox_2_contract_caller_units() {
                 None,
                 cc.clone(),
                 "cc-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -700,10 +709,10 @@ fn pox_2_contract_caller_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "allow-contract-caller",
-                &symbols_from_values(vec![
+                vec![
                     cc.clone().into(),
                     Value::none(),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -718,12 +727,12 @@ fn pox_2_contract_caller_units() {
                 None,
                 cc.clone(),
                 "cc-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[0].clone(),
                     burn_height.clone(),
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -742,9 +751,9 @@ fn pox_2_contract_caller_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "disallow-contract-caller",
-                &symbols_from_values(vec![
+                vec![
                     cc.clone().into(),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -759,12 +768,12 @@ fn pox_2_contract_caller_units() {
                 None,
                 cc.clone(),
                 "cc-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -779,12 +788,12 @@ fn pox_2_contract_caller_units() {
                 None,
                 cc.clone(),
                 "cc-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[2].clone(),
                     burn_height.clone(),
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -801,10 +810,10 @@ fn pox_2_contract_caller_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "allow-contract-caller",
-                &symbols_from_values(vec![
+                vec![
                     cc.clone().into(),
                     Value::some(until_height).unwrap(),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -819,12 +828,12 @@ fn pox_2_contract_caller_units() {
                 None,
                 cc.clone(),
                 "cc-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[0].clone(),
                     burn_height,
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -849,12 +858,12 @@ fn pox_2_contract_caller_units() {
                 None,
                 cc.clone(),
                 "cc-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[2].clone(),
                     burn_height,
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -896,14 +905,14 @@ fn pox_2_lock_extend_units() {
                     invoke_ctx,
                     POX_2_CONTRACT_TESTNET.deref(),
                     "set-burnchain-parameters",
-                    &symbols_from_values(vec![
+                    vec![
                         Value::UInt(0),
                         Value::UInt(1),
                         Value::UInt(reward_cycle_len),
                         Value::UInt(25),
                         Value::UInt(0),
-                    ]),
-                    false,
+                    ],
+                    CalleeFilter::PublicOrReadOnly,
                 )
             },
         )
@@ -917,10 +926,10 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(3),
                     POX_ADDRS[0].clone(),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -935,12 +944,12 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(2 * USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -955,13 +964,13 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -980,10 +989,10 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(3),
                     POX_ADDRS[0].clone(),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -998,12 +1007,12 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[1].clone(),
                     burn_height,
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1022,10 +1031,10 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(10),
                     POX_ADDRS[2].clone(),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -1040,10 +1049,10 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(9),
                     POX_ADDRS[2].clone(),
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1112,7 +1121,7 @@ fn pox_2_lock_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-extend",
-                &symbols_from_values(vec![Value::UInt(3), POX_ADDRS[0].clone(),])
+                vec![Value::UInt(3), POX_ADDRS[0].clone(),]
             )
             .unwrap()
             .0
@@ -1147,11 +1156,11 @@ fn pox_2_delegate_extend_units() {
         // set burnchain params based on old testnet settings (< 2.0.11.0)
         conn.as_transaction(|tx| {
             tx.run_contract_call(
-                &boot_code_addr(false).into(),
+                boot_code_addr(false).into(),
                 None,
-                POX_2_CONTRACT_TESTNET.deref(),
+                POX_2_CONTRACT_TESTNET.deref().clone(),
                 "set-burnchain-parameters",
-                &[
+                vec![
                     Value::UInt(0),
                     Value::UInt(30),
                     Value::UInt(150),
@@ -1172,12 +1181,12 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(2 * USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1191,12 +1200,12 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(2 * USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1210,11 +1219,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[1]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(10)
-                ])
+                ]
             )
             .unwrap()
             .0.to_string(),
@@ -1229,13 +1238,13 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1254,13 +1263,13 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[1]).into(),
                     Value::UInt(1),
                     POX_ADDRS[1].clone(),
                     burn_height,
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1279,7 +1288,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(1)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(1)]
             )
             .unwrap()
             .0
@@ -1294,7 +1303,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(2)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(2)]
             )
             .unwrap()
             .0
@@ -1309,7 +1318,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(3)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(3)]
             )
             .unwrap()
             .0
@@ -1324,11 +1333,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[1]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(11)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -1343,11 +1352,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[1]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(10)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1366,7 +1375,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(3)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(3)]
             )
             .unwrap()
             .0
@@ -1382,7 +1391,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "revoke-delegate-stx",
-                &[]
+                vec![]
             )
             .unwrap()
             .0,
@@ -1396,11 +1405,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(10)
-                ])
+                ]
             )
             .unwrap()
             .0.to_string(),
@@ -1414,12 +1423,12 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(1),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1433,11 +1442,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(10)
-                ])
+                ]
             )
             .unwrap()
             .0.to_string(),
@@ -1451,7 +1460,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "revoke-delegate-stx",
-                &[]
+                vec![]
             )
             .unwrap()
             .0,
@@ -1465,12 +1474,12 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(10_000_000),
                     (&delegator).into(),
                     Value::none(),
                     Value::some(POX_ADDRS[2].clone()).unwrap(),
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1484,11 +1493,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(10)
-                ])
+                ]
             )
             .unwrap()
             .0.to_string(), "(err 23)".to_string(),
@@ -1501,7 +1510,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "revoke-delegate-stx",
-                &[]
+                vec![]
             )
             .unwrap()
             .0,
@@ -1515,12 +1524,12 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(10_000_000),
                     (&delegator).into(),
                     Value::some(Value::UInt(450 + 10 * 150 - 1)).unwrap(),
                     Value::some(POX_ADDRS[1].clone()).unwrap(),
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1534,11 +1543,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(10)
-                ])
+                ]
             )
             .unwrap()
             .0.to_string(), "(err 21)".to_string(),
@@ -1551,11 +1560,11 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "delegate-stack-extend",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     POX_ADDRS[1].clone(),
                     Value::UInt(9)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1575,7 +1584,7 @@ fn pox_2_delegate_extend_units() {
                     None,
                     POX_2_CONTRACT_TESTNET.clone(),
                     "stack-aggregation-commit",
-                    &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(cycle)])
+                    vec![POX_ADDRS[1].clone(), Value::UInt(cycle)]
                 )
                     .unwrap()
                     .0
@@ -1591,7 +1600,7 @@ fn pox_2_delegate_extend_units() {
                     None,
                     POX_2_CONTRACT_TESTNET.clone(),
                     "stack-aggregation-commit",
-                    &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(cycle)])
+                    vec![POX_ADDRS[1].clone(), Value::UInt(cycle)]
                 )
                     .unwrap()
                     .0
@@ -1608,7 +1617,7 @@ fn pox_2_delegate_extend_units() {
                 None,
                 POX_2_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(12)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(12)]
             )
                 .unwrap()
                 .0
@@ -1831,12 +1840,12 @@ fn recency_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[0].clone(),
                     Value::UInt(3000),
                     Value::UInt(3),
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -1851,12 +1860,12 @@ fn recency_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(2 * USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1869,13 +1878,13 @@ fn recency_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(USTX_PER_HOLDER),
                     POX_ADDRS[1].clone(),
                     Value::UInt(3000),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -1907,12 +1916,12 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(2 * USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1926,12 +1935,12 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1944,12 +1953,12 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::some(POX_ADDRS[0].clone()).unwrap()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1961,12 +1970,12 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::some(Value::UInt(REWARD_CYCLE_LENGTH * 2)).unwrap(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1979,12 +1988,12 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -1997,12 +2006,12 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stx",
-                &symbols_from_values(vec![
+                vec![
                     Value::UInt(USTX_PER_HOLDER),
                     (&delegator).into(),
                     Value::none(),
                     Value::none()
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -2019,13 +2028,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(3 * USTX_PER_HOLDER),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -2040,13 +2049,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(2 * USTX_PER_HOLDER),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -2061,13 +2070,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -2096,7 +2105,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(1)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(1)]
             )
             .unwrap()
             .0
@@ -2111,13 +2120,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[1]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -2132,13 +2141,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[0]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -2153,13 +2162,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[2]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0
@@ -2174,13 +2183,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[2]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(1)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -2229,7 +2238,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(1)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(1)]
             )
             .unwrap()
             .0
@@ -2262,7 +2271,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(1)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(1)]
             )
             .unwrap()
             .0
@@ -2281,13 +2290,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[3]).into(),
                     Value::UInt(*MIN_THRESHOLD),
                     POX_ADDRS[1].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -2316,7 +2325,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(2)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(2)]
             )
             .unwrap()
             .0
@@ -2331,7 +2340,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "stack-aggregation-commit",
-                &symbols_from_values(vec![POX_ADDRS[1].clone(), Value::UInt(1)])
+                vec![POX_ADDRS[1].clone(), Value::UInt(1)]
             )
             .unwrap()
             .0
@@ -2395,13 +2404,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[1]).into(),
                     Value::UInt(*MIN_THRESHOLD),
                     POX_ADDRS[0].clone(),
                     burn_height.clone(),
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0,
@@ -2420,7 +2429,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "revoke-delegate-stx",
-                &[]
+                vec![]
             )
             .unwrap()
             .0,
@@ -2434,7 +2443,7 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "revoke-delegate-stx",
-                &[]
+                vec![]
             )
             .unwrap()
             .0
@@ -2448,13 +2457,13 @@ fn delegation_tests() {
                 None,
                 POX_CONTRACT_TESTNET.clone(),
                 "delegate-stack-stx",
-                &symbols_from_values(vec![
+                vec![
                     (&USER_KEYS[4]).into(),
                     Value::UInt(*MIN_THRESHOLD - 1),
                     POX_ADDRS[0].clone(),
                     burn_height,
                     Value::UInt(2)
-                ])
+                ]
             )
             .unwrap()
             .0

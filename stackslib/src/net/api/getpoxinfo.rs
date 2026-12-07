@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use clarity::vm::clarity::ClarityConnection;
+use clarity::vm::contexts::CalleeFilter;
 use clarity::vm::costs::{ExecutionCost, LimitedCostTracker};
 use clarity::vm::errors::ClarityEvalError;
 use clarity::vm::types::{PrincipalData, StandardPrincipalData};
@@ -141,7 +142,12 @@ pub struct RPCPoxInfoData {
 
     // Epoch 4.0 / PoX-5 scaffolding: the sBTC registry contract from which the
     // node derives the per-cycle sBTC waterfall recipient (epoch 4+) via a
-    // call to `get-current-aggregate-pubkey`. Same mainnet-fixed /
+    // call to `get-current-aggregate-pubkey` for reward sets computed in
+    // Epoch 4.0, or `get-current-signer-data` for reward sets computed in
+    // Epoch 4.1+; the cycle in progress when Epoch 4.1 activates keeps the
+    // v1 recipient. From Epoch 4.1, a registry that does not return a usable
+    // signer set makes the reward set pay the standard burn address.
+    // Same mainnet-fixed /
     // non-mainnet-configurable semantics as `pox_5_sbtc_contract`.
     pub pox_5_sbtc_registry_contract: String,
 }
@@ -231,8 +237,8 @@ impl RPCPoxInfoData {
                                     invoke_ctx,
                                     &contract_identifier,
                                     function,
-                                    &[],
-                                    true,
+                                    vec![],
+                                    CalleeFilter::ReadOnly,
                                 )
                                 .map_err(ClarityEvalError::from)
                         },
@@ -596,11 +602,11 @@ impl RPCPoxInfoData {
 
 /// Decode the HTTP request
 impl HttpRequest for RPCPoxInfoRequestHandler {
-    fn verb(&self) -> &'static str {
+    fn verb() -> &'static str {
         "GET"
     }
 
-    fn path_regex(&self) -> Regex {
+    fn path_regex() -> Regex {
         Regex::new(r#"^/v2/pox$"#).unwrap()
     }
 

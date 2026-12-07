@@ -19,8 +19,9 @@ pub(crate) mod stackerdb;
 /// The stacks node client module for communicating with the stacks node
 pub(crate) mod stacks_client;
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use backon::{BackoffBuilder, BlockingRetryable, ExponentialBuilder};
 use clarity::vm::errors::ClarityTypeError;
 use clarity::vm::types::serialization::SerializationError;
 use libsigner::RPCError;
@@ -59,7 +60,7 @@ pub enum ClientError {
     #[error("Failed to call read only function. {0}")]
     ReadOnlyFailure(String),
     /// Reqwest specific error occurred
-    #[error("{0}")]
+    #[error("{}", display_with_sources(.0))]
     ReqwestError(#[from] reqwest::Error),
     /// Failed to build and sign a new Stacks transaction.
     #[error("Failed to generate transaction from a transaction signer: {0}")]
@@ -99,34 +100,83 @@ pub enum ClientError {
     RPCError(#[from] RPCError),
 }
 
-/// Retry a function F with an exponential backoff and notification on transient failure
+/// Format an error followed by its chain of sources, separated by `": "`.
+/// Since 0.12, reqwest's `Display` omits the underlying cause (e.g. "Connection
+/// refused"), so walk the chain to keep it in the logs.
+fn display_with_sources(err: &dyn std::error::Error) -> String {
+    let mut msg = err.to_string();
+    let mut source = err.source();
+    while let Some(cause) = source {
+        msg.push_str(": ");
+        msg.push_str(&cause.to_string());
+        source = cause.source();
+    }
+    msg
+}
+
+/// Classifies a failed attempt passed to [`retry_with_exponential_backoff`]
+#[derive(Debug)]
+pub enum RetryError<E> {
+    /// The attempt may succeed if retried
+    Transient(E),
+    /// The attempt will not succeed if retried, so stop immediately
+    Permanent(E),
+}
+
+impl<E> RetryError<E> {
+    /// Wrap an error that should be retried
+    pub fn transient(err: E) -> Self {
+        Self::Transient(err)
+    }
+
+    /// Wrap an error that should not be retried
+    pub fn permanent(err: E) -> Self {
+        Self::Permanent(err)
+    }
+}
+
+/// Retry a function F with an exponential backoff and notification on transient failure.
+///
+/// Retries stop once `BACKOFF_MAX_ELAPSED` of wall-clock time (including time spent in
+/// requests) would be exceeded by the next sleep. Delays use backon's jitter, which adds a
+/// random 0-100% on top of each delay (rather than the +/-50% spread of the `backoff` crate
+/// this replaced), so slightly fewer attempts fit in the window.
 pub fn retry_with_exponential_backoff<F, E, T>(request_fn: F) -> Result<T, ClientError>
 where
-    F: FnMut() -> Result<T, backoff::Error<E>>,
+    F: FnMut() -> Result<T, RetryError<E>>,
     E: std::fmt::Debug + Into<ClientError>,
 {
-    let notify = |err, dur| {
-        debug!(
-            "Failed to connect to stacks node and/or deserialize its response: {err:?}. Next attempt in {dur:?}"
-        );
-    };
+    let start = Instant::now();
+    let max_elapsed = Duration::from_secs(BACKOFF_MAX_ELAPSED);
+    // backon's `with_total_delay` only counts sleep time, so bound on wall-clock time instead.
+    let schedule = ExponentialBuilder::default()
+        .with_min_delay(Duration::from_millis(BACKOFF_INITIAL_INTERVAL))
+        .with_max_delay(Duration::from_millis(BACKOFF_MAX_INTERVAL))
+        .with_factor(1.5)
+        .with_jitter()
+        .without_max_times()
+        .build()
+        .take_while(move |delay| start.elapsed() + *delay <= max_elapsed);
 
-    let backoff_timer = backoff::ExponentialBackoffBuilder::new()
-        .with_initial_interval(Duration::from_millis(BACKOFF_INITIAL_INTERVAL))
-        .with_max_interval(Duration::from_millis(BACKOFF_MAX_INTERVAL))
-        .with_max_elapsed_time(Some(Duration::from_secs(BACKOFF_MAX_ELAPSED)))
-        .build();
-
-    backoff::retry_notify(backoff_timer, request_fn, notify).map_err(|e| match e {
-        backoff::Error::Permanent(err) => {
-            warn!("Non-retry error during request: {err:?}");
-            err.into()
-        }
-        backoff::Error::Transient { err, .. } => {
-            warn!("Exceeded max retries during request: {err:?}");
-            err.into()
-        }
-    })
+    request_fn
+        .retry(schedule)
+        .when(|e| matches!(e, RetryError::Transient(_)))
+        .notify(|err, dur| {
+            debug!(
+                "Failed to connect to stacks node and/or deserialize its response: {err:?}. Next attempt in {dur:?}"
+            );
+        })
+        .call()
+        .map_err(|e| match e {
+            RetryError::Permanent(err) => {
+                warn!("Non-retry error during request: {err:?}");
+                err.into()
+            }
+            RetryError::Transient(err) => {
+                warn!("Exceeded max retries during request: {err:?}");
+                err.into()
+            }
+        })
 }
 
 #[cfg(test)]
@@ -137,7 +187,7 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
 
-    use blockstack_lib::chainstate::stacks::boot::POX_4_NAME;
+    use blockstack_lib::chainstate::stacks::boot::{NakamotoSignerEntry, RewardSet, POX_4_NAME};
     use blockstack_lib::net::api::get_tenure_tip_meta::BlockHeaderWithMetadata;
     use blockstack_lib::net::api::getinfo::RPCPeerInfoData;
     use blockstack_lib::net::api::getpoxinfo::{
@@ -160,6 +210,7 @@ pub(crate) mod tests {
     use crate::config::{
         GlobalConfig, SignerConfig, SignerConfigMode, DEFAULT_STACKERDB_TIMEOUT_SECS,
     };
+    use crate::runloop::PoxGeometry;
     #[cfg(any(test, feature = "testing"))]
     use crate::v0::signer_state::SUPPORTED_SIGNER_PROTOCOL_VERSION;
 
@@ -263,6 +314,32 @@ pub(crate) mod tests {
             let _ = stream.read(&mut request_bytes).unwrap();
             debug!("Writing a response...");
             stream.write_all(bytes).unwrap();
+        }
+    }
+
+    /// Continually accept requests and answer each with the body of the first route whose path
+    /// the request contains, or a 404. Exits when exit flag is true
+    pub fn write_routed_responses_nonblocking(
+        mock_server: &TcpListener,
+        routes: &[(&str, String)],
+        exit: Arc<AtomicBool>,
+    ) {
+        mock_server.set_nonblocking(true).unwrap();
+        while !exit.load(Ordering::SeqCst) {
+            let Ok((mut stream, _)) = mock_server.accept() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            stream.set_nonblocking(false).unwrap();
+            let mut request_bytes = [0u8; 1024];
+            let n = stream.read(&mut request_bytes).unwrap();
+            let request = String::from_utf8_lossy(&request_bytes[..n]);
+            let response = routes
+                .iter()
+                .find(|(path, _)| request.contains(path))
+                .map(|(_, response)| response.as_str())
+                .unwrap_or("HTTP/1.1 404 Not Found\n\n");
+            stream.write_all(response.as_bytes()).unwrap();
         }
     }
 
@@ -432,6 +509,7 @@ pub(crate) mod tests {
         let mut signer_id_to_addr = BTreeMap::new();
         let mut signer_addr_to_weight = HashMap::new();
         let mut signer_addresses = Vec::new();
+        let mut reward_set_signers = Vec::new();
 
         for signer_id in 0..num_signers {
             let private_key = if signer_id == 0 {
@@ -445,15 +523,33 @@ pub(crate) mod tests {
             signer_pk_to_id.insert(public_key.clone(), signer_id);
             let address = StacksAddress::p2pkh(false, &public_key);
             signer_addr_to_id.insert(address.clone(), signer_id);
+            let mut signing_key = [0u8; 33];
+            signing_key.copy_from_slice(&public_key.to_bytes_compressed());
             signer_pks.push(public_key);
             signer_slot_ids.push(SignerSlotID(signer_id));
             signer_id_to_addr.insert(signer_id, address.clone());
             signer_addr_to_weight.insert(address.clone(), weight_per_signer + remaining_weight);
             signer_addresses.push(address);
+            reward_set_signers.push(NakamotoSignerEntry {
+                signing_key,
+                stacked_amt: 0,
+                weight: weight_per_signer + remaining_weight,
+            });
             remaining_weight = 0; // The first signer gets the extra weight if there is any. All other signers only get the weight_per_signer
         }
+        let mut reward_set = RewardSet::empty();
+        reward_set
+            .as_v0_mut()
+            .expect("empty reward set is V0")
+            .signers = Some(reward_set_signers);
         SignerConfig {
             reward_cycle,
+            pox_geometry: PoxGeometry {
+                reward_cycle_length: 20,
+                prepare_phase_block_length: 5,
+                first_burnchain_block_height: 0,
+            },
+            reward_set,
             signer_mode: SignerConfigMode::Normal {
                 signer_id: 0,
                 signer_slot_id: SignerSlotID(rand::thread_rng().gen_range(0..num_signers)), // Give a random signer slot id between 0 and num_signers
@@ -475,6 +571,7 @@ pub(crate) mod tests {
             first_proposal_burn_block_timing: config.first_proposal_burn_block_timing,
             block_proposal_timeout: config.block_proposal_timeout,
             tenure_last_block_proposal_timeout: config.tenure_last_block_proposal_timeout,
+            pre_commit_exclusivity_timeout: Duration::ZERO,
             block_proposal_validation_timeout: config.block_proposal_validation_timeout,
             tenure_idle_timeout: config.tenure_idle_timeout,
             tenure_idle_timeout_buffer: config.tenure_idle_timeout_buffer,
@@ -498,5 +595,23 @@ pub(crate) mod tests {
     pub fn build_get_last_set_cycle_response(cycle: u64) -> String {
         let clarity_value = ClarityValue::okay(ClarityValue::UInt(cycle as u128)).unwrap();
         build_read_only_response(&clarity_value)
+    }
+
+    #[test]
+    fn reqwest_error_display_includes_cause() {
+        // Bind and immediately drop a listener to get a port that refuses connections
+        let addr = TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap();
+        let err = reqwest::blocking::get(format!("http://{addr}/v2/info")).unwrap_err();
+        let msg = ClientError::from(err).to_string();
+        assert!(
+            msg.starts_with(&format!(
+                "error sending request for url (http://{addr}/v2/info): "
+            )),
+            "{msg}"
+        );
+        assert!(msg.contains("tcp connect error"), "{msg}");
     }
 }

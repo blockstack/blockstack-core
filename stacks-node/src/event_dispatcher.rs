@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 #[cfg(test)]
 use std::sync::mpsc::channel;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use std::sync::LazyLock;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
@@ -27,8 +27,6 @@ use std::time::{Duration, SystemTime};
 use clarity::vm::costs::ExecutionCost;
 use clarity::vm::events::{FTEventType, NFTEventType, STXEventType};
 use clarity::vm::types::{AssetIdentifier, QualifiedContractIdentifier};
-#[cfg(any(test, feature = "testing"))]
-use lazy_static::lazy_static;
 use serde_json::json;
 use stacks::burnchains::{PoxConstants, Txid};
 use stacks::chainstate::burn::ConsensusHash;
@@ -77,11 +75,10 @@ use crate::event_dispatcher::worker::{EventDispatcherResult, EventDispatcherWork
 #[cfg(test)]
 mod tests;
 
+/// Do not announce a signed/mined block to the network when set to true.
 #[cfg(any(test, feature = "testing"))]
-lazy_static! {
-    /// Do not announce a signed/mined block to the network when set to true.
-    pub static ref TEST_SKIP_BLOCK_ANNOUNCEMENT: TestFlag<bool> = TestFlag::default();
-}
+pub static TEST_SKIP_BLOCK_ANNOUNCEMENT: LazyLock<TestFlag<bool>> =
+    LazyLock::new(TestFlag::default);
 
 #[derive(Debug, thiserror::Error)]
 enum EventDispatcherError {
@@ -190,6 +187,8 @@ pub struct EventDispatcher {
     /// Index into `registered_observers` that will receive block proposal events (Nakamoto and
     /// later)
     block_proposal_observers_lookup: HashSet<u16>,
+    /// Index into `registered_observers` that will receive AtlasDB attachment events
+    attachments_observers_lookup: HashSet<u16>,
     /// Channel for sending StackerDB events to the miner coordinator
     pub stackerdb_channel: Arc<Mutex<StackerDBChannel>>,
     /// Path to the database where pending payloads are stored.
@@ -445,6 +444,7 @@ impl EventDispatcher {
             mined_microblocks_observers_lookup: HashSet::new(),
             stackerdb_observers_lookup: HashSet::new(),
             block_proposal_observers_lookup: HashSet::new(),
+            attachments_observers_lookup: HashSet::new(),
             db_path,
             worker,
         }
@@ -961,7 +961,7 @@ impl EventDispatcher {
     }
 
     pub fn process_new_attachments(&self, attachments: &[(AttachmentInstance, Attachment)]) {
-        let interested_observers: Vec<_> = self.registered_observers.iter().enumerate().collect();
+        let interested_observers = self.filter_observers(&self.attachments_observers_lookup, true);
         if interested_observers.is_empty() {
             return;
         }
@@ -972,7 +972,7 @@ impl EventDispatcher {
             serialized_attachments.push(payload);
         }
 
-        for (_, observer) in interested_observers.iter() {
+        for observer in interested_observers.iter() {
             self.send_new_attachments(observer, &json!(serialized_attachments));
         }
     }
@@ -1069,6 +1069,9 @@ impl EventDispatcher {
                 EventKeyType::BlockProposal => {
                     self.block_proposal_observers_lookup.insert(observer_index);
                 }
+                EventKeyType::Attachments => {
+                    self.attachments_observers_lookup.insert(observer_index);
+                }
             }
         }
 
@@ -1113,22 +1116,13 @@ impl EventDispatcher {
                     request_data.url
                 )
             });
-            // find the right observer
-            let observer = self.registered_observers.iter().find(|observer| {
-                let endpoint_url = Url::parse(format!("http://{}", &observer.endpoint).as_str())
-                    .unwrap_or_else(|_| {
-                        panic!(
-                            "Event dispatcher: unable to parse {} as a URL",
-                            observer.endpoint
-                        )
-                    });
-                full_url.origin() == endpoint_url.origin()
-            });
+            let observer = self.find_observer_for_pending(&full_url);
 
             let Some(observer) = observer else {
-                // This observer is no longer registered, skip and delete
+                // This observer is no longer registered (or no longer subscribes to this
+                // payload), skip and delete
                 info!(
-                    "Event dispatcher: observer {} no longer registered, skipping",
+                    "Event dispatcher: no registered observer accepts {}, skipping",
                     request_data.url
                 );
                 if let Err(e) = conn.delete_payload(id) {
@@ -1147,6 +1141,38 @@ impl EventDispatcher {
                 .expect("failed to dispatch pending event payload to worker thread")
                 .wait_until_complete();
         }
+    }
+
+    /// Find the registered observer that should receive a queued payload for `full_url`, or
+    /// `None` if no observer accepts it (the caller then drops the payload).
+    fn find_observer_for_pending(&self, full_url: &Url) -> Option<&EventObserver> {
+        // Older nodes sent attachment payloads to every observer, so the queue may hold
+        // `/attachments/new` requests for observers that never subscribed to them (and may
+        // reject them forever). The worker posts to the stored URL, so replay one only if it
+        // is exactly the attachments URL of a subscribed observer; matching by origin could
+        // pick a subscribed observer that shares a host with the unsubscribed one.
+        let is_attachment_payload = full_url
+            .path()
+            .ends_with(&format!("/{PATH_ATTACHMENT_PROCESSED}"));
+        if is_attachment_payload {
+            return self
+                .filter_observers(&self.attachments_observers_lookup, true)
+                .into_iter()
+                .find(|observer| {
+                    Url::parse(&Self::get_full_url(observer, PATH_ATTACHMENT_PROCESSED))
+                        .is_ok_and(|observer_url| &observer_url == full_url)
+                });
+        }
+        self.registered_observers.iter().find(|observer| {
+            let endpoint_url = Url::parse(format!("http://{}", &observer.endpoint).as_str())
+                .unwrap_or_else(|_| {
+                    panic!(
+                        "Event dispatcher: unable to parse {} as a URL",
+                        observer.endpoint
+                    )
+                });
+            full_url.origin() == endpoint_url.origin()
+        })
     }
 
     /// A successful result from this method only indicates that that payload was successfully

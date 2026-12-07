@@ -17,7 +17,6 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
 use std::{assert_matches, cmp, fs, slice};
 
 use clarity::vm::clarity::TransactionConnection;
@@ -27,7 +26,6 @@ use clarity::vm::errors::ClarityEvalError;
 use clarity::vm::resource_limiter::ResourceBudget;
 use clarity::vm::types::{PrincipalData, QualifiedContractIdentifier};
 use clarity::vm::{ClarityName, ContractName, Value};
-use lazy_static::lazy_static;
 use rusqlite::Connection;
 use stacks_common::address;
 use stacks_common::address::AddressHashMode;
@@ -66,12 +64,10 @@ use crate::util_lib::boot::{boot_code_addr, boot_code_id};
 use crate::util_lib::strings::StacksString;
 use crate::{chainstate, core};
 
-lazy_static! {
-    pub static ref BURN_BLOCK_HEADERS: Arc<AtomicU64> = Arc::new(AtomicU64::new(1));
-    pub static ref TXIDS: Arc<AtomicU64> = Arc::new(AtomicU64::new(1));
-    pub static ref MBLOCK_PUBKHS: Arc<AtomicU64> = Arc::new(AtomicU64::new(1));
-    pub static ref STACKS_BLOCK_HEADERS: Arc<AtomicU64> = Arc::new(AtomicU64::new(1));
-}
+pub static BURN_BLOCK_HEADERS: AtomicU64 = AtomicU64::new(1);
+pub static TXIDS: AtomicU64 = AtomicU64::new(1);
+pub static MBLOCK_PUBKHS: AtomicU64 = AtomicU64::new(1);
+pub static STACKS_BLOCK_HEADERS: AtomicU64 = AtomicU64::new(1);
 
 fn test_path(name: &str) -> String {
     format!(
@@ -351,11 +347,11 @@ pub fn setup_states_with_epochs(
 
             clarity_tx.connection().as_transaction(|conn| {
                 conn.run_contract_call(
-                    &sender,
+                    sender,
                     None,
-                    &contract,
+                    contract,
                     "set-burnchain-parameters",
-                    &[
+                    vec![
                         Value::UInt(burnchain.first_block_height as u128),
                         Value::UInt(burnchain.pox_constants.prepare_length as u128),
                         Value::UInt(burnchain.pox_constants.reward_cycle_length as u128),
