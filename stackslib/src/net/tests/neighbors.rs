@@ -2194,7 +2194,7 @@ fn run_drain_socket_on_send_failure(test_name: &'static str, fail_in_relay_flush
             .unwrap();
         peer_1.network.relay_signed_message(&nk_2, pong).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(100));
-        drop(peer_2.network.sockets.remove(&event_id_2));
+        drop(peer_2.network.transport.take_stream(event_id_2));
         std::thread::sleep(std::time::Duration::from_millis(100));
 
         let pong = peer_1
@@ -2355,7 +2355,7 @@ fn run_drain_inbox_on_disconnect(test_name: &'static str, hang_up_with_backlog: 
         // peer 2 hangs up.  Without a backlog, peer 1 reads all the replies followed by EOF.
         // With one, peer 1 doesn't read its socket again until the backlog is handled, so keep
         // sending to peer 2 until a send fails.
-        drop(peer_2.network.sockets.remove(&event_id_2));
+        drop(peer_2.network.transport.take_stream(event_id_2));
 
         // step peer 1 until it drops peer 2; it handles one message per pass, but a closed
         // socket's inbox is drained in full
