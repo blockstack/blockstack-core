@@ -1,0 +1,1 @@
+On startup, queued `/attachments/new` payloads left by an older node are discarded unless they target an observer subscribed with `"attachments"` or `"*"`, so an observer that rejects the path no longer blocks startup.

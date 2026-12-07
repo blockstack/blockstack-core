@@ -1,0 +1,12 @@
+{
+    "summary": "Stacker set calculation block",
+    "value": {
+        "reward_cycle": 22,
+        "block_id": "2d7d4a4a1f1b1d1f6c1d3f0f6a3b0c1e9a2f4d5c6b7a8e9f0a1b2c3d4e5f6a7b",
+        "block_hash": "7c1e9a2f4d5c6b7a8e9f0a1b2c3d4e5f6a7b2d7d4a4a1f1b1d1f6c1d3f0f6a3b",
+        "consensus_hash": "4c5a49be0e34dc603b66f090fd07d28a2f76a2ad",
+        "block_height": 1234,
+        "burn_block_hash": "000000000000000000013d6c3b1f5a1e0c2b4d6f8a9c7e5d3b1f0a2c4e6d8b0a",
+        "burn_block_height": 2196
+    }
+}
