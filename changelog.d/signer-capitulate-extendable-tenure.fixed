@@ -1,0 +1,1 @@
+Fixed signers capitulating to a miner view whose tenure can no longer be extended. Before adopting another signer set's view of the active miner, a signer now checks it against its node's current sortition, and the last sortition only while the canonical Stacks tip is still in that tenure. If it cannot reach its node, it keeps its own view.
