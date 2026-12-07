@@ -50,7 +50,7 @@ regex = { version = "1.13.1", default-features = false }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json"] }
 serde = "1.0.229"
 serde_derive = "1.0.229"
-serde_json = { version = "1.0.154", features = ["arbitrary_precision", "unbounded_depth"] }
+serde_json = { version = "1.0.157", features = ["arbitrary_precision", "unbounded_depth"] }
 slog = { version = "2.5.2", features = [ "max_level_trace" ] }
 rusqlite = { version = "0.41.1", features = ["blob", "serde_json", "i128_blob", "bundled", "trace", "fallible_uint"] }
 thiserror = "2.0.21"
