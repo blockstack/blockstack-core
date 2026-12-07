@@ -3886,7 +3886,6 @@ dependencies = [
  "ed25519-dalek",
  "hmac 0.12.1",
  "insta",
- "lazy_static",
  "libstackerdb",
  "madhouse",
  "mio 0.6.23",

@@ -27,7 +27,6 @@ hmac = "0.12"
 ripemd = { workspace = true, features = ["default"] }
 regex = { workspace = true, features = ["default"] }
 mio = "0.6"
-lazy_static = "1.4.0"
 url = "2.1.0"
 percent-encoding = "2.1.0"
 prometheus = { version = "0.14", default-features = false, optional = true }

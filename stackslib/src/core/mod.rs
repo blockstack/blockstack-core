@@ -19,9 +19,9 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 #[cfg(test)]
 use std::str::FromStr;
+use std::sync::LazyLock;
 
 use clarity::vm::costs::ExecutionCost;
-use lazy_static::lazy_static;
 pub use stacks_common::consts::MICROSTACKS_PER_STACKS;
 use stacks_common::types::chainstate::{BlockHeaderHash, StacksBlockId};
 pub use stacks_common::types::StacksEpochId;
@@ -204,10 +204,8 @@ pub const BITCOIN_REGTEST_FIRST_BLOCK_HASH: &str =
 pub const FIRST_STACKS_BLOCK_HASH: BlockHeaderHash = BlockHeaderHash([0u8; 32]);
 pub const EMPTY_MICROBLOCK_PARENT_HASH: BlockHeaderHash = BlockHeaderHash([0u8; 32]);
 
-lazy_static! {
-    pub static ref FIRST_STACKS_BLOCK_ID: StacksBlockId =
-        StacksBlockId::new(&FIRST_BURNCHAIN_CONSENSUS_HASH, &FIRST_STACKS_BLOCK_HASH);
-}
+pub static FIRST_STACKS_BLOCK_ID: LazyLock<StacksBlockId> =
+    LazyLock::new(|| StacksBlockId::new(&FIRST_BURNCHAIN_CONSENSUS_HASH, &FIRST_STACKS_BLOCK_HASH));
 
 pub const BOOT_BLOCK_HASH: BlockHeaderHash = BlockHeaderHash([0xff; 32]);
 pub const BURNCHAIN_BOOT_CONSENSUS_HASH: ConsensusHash = ConsensusHash([0xff; 20]);
@@ -320,356 +318,356 @@ pub fn check_fault_injection(fault_name: &str) -> bool {
     env::var(fault_name) == Ok("1".to_string())
 }
 
-lazy_static! {
-    pub static ref STACKS_EPOCHS_MAINNET: EpochList = EpochList::new(&[
+pub static STACKS_EPOCHS_MAINNET: LazyLock<EpochList> = LazyLock::new(|| {
+    EpochList::new(&[
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
             start_height: 0,
             end_height: BITCOIN_MAINNET_FIRST_BLOCK_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_10,
-            network_epoch: PEER_VERSION_EPOCH_1_0
+            network_epoch: PEER_VERSION_EPOCH_1_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch20,
             start_height: BITCOIN_MAINNET_FIRST_BLOCK_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_2_05_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_20,
-            network_epoch: PEER_VERSION_EPOCH_2_0
+            network_epoch: PEER_VERSION_EPOCH_2_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch2_05,
             start_height: BITCOIN_MAINNET_STACKS_2_05_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_21_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_205,
-            network_epoch: PEER_VERSION_EPOCH_2_05
+            network_epoch: PEER_VERSION_EPOCH_2_05,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch21,
             start_height: BITCOIN_MAINNET_STACKS_21_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_22_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_1
+            network_epoch: PEER_VERSION_EPOCH_2_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch22,
             start_height: BITCOIN_MAINNET_STACKS_22_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_23_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_2
+            network_epoch: PEER_VERSION_EPOCH_2_2,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch23,
             start_height: BITCOIN_MAINNET_STACKS_23_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_24_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_3
+            network_epoch: PEER_VERSION_EPOCH_2_3,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch24,
             start_height: BITCOIN_MAINNET_STACKS_24_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_25_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_4
+            network_epoch: PEER_VERSION_EPOCH_2_4,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch25,
             start_height: BITCOIN_MAINNET_STACKS_25_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_30_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_5
+            network_epoch: PEER_VERSION_EPOCH_2_5,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch30,
             start_height: BITCOIN_MAINNET_STACKS_30_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_31_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_0
+            network_epoch: PEER_VERSION_EPOCH_3_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch31,
             start_height: BITCOIN_MAINNET_STACKS_31_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_32_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_1
+            network_epoch: PEER_VERSION_EPOCH_3_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch32,
             start_height: BITCOIN_MAINNET_STACKS_32_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_33_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_2
+            network_epoch: PEER_VERSION_EPOCH_3_2,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch33,
             start_height: BITCOIN_MAINNET_STACKS_33_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_34_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_3
+            network_epoch: PEER_VERSION_EPOCH_3_3,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch34,
             start_height: BITCOIN_MAINNET_STACKS_34_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_40_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_4
+            network_epoch: PEER_VERSION_EPOCH_3_4,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch40,
             start_height: BITCOIN_MAINNET_STACKS_40_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_41_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_0
+            network_epoch: PEER_VERSION_EPOCH_4_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch41,
             start_height: BITCOIN_MAINNET_STACKS_41_BURN_HEIGHT,
             end_height: BITCOIN_MAINNET_STACKS_42_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_1
+            network_epoch: PEER_VERSION_EPOCH_4_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch42,
             start_height: BITCOIN_MAINNET_STACKS_42_BURN_HEIGHT,
             end_height: STACKS_EPOCH_MAX,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_2
+            network_epoch: PEER_VERSION_EPOCH_4_2,
         },
-    ]);
-}
+    ])
+});
 
-lazy_static! {
-    pub static ref STACKS_EPOCHS_TESTNET: EpochList = EpochList::new(&[
+pub static STACKS_EPOCHS_TESTNET: LazyLock<EpochList> = LazyLock::new(|| {
+    EpochList::new(&[
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
             start_height: 0,
             end_height: BITCOIN_TESTNET_FIRST_BLOCK_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_10,
-            network_epoch: PEER_VERSION_EPOCH_1_0
+            network_epoch: PEER_VERSION_EPOCH_1_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch20,
             start_height: BITCOIN_TESTNET_FIRST_BLOCK_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_2_05_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_20,
-            network_epoch: PEER_VERSION_EPOCH_2_0
+            network_epoch: PEER_VERSION_EPOCH_2_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch2_05,
             start_height: BITCOIN_TESTNET_STACKS_2_05_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_21_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_205,
-            network_epoch: PEER_VERSION_EPOCH_2_05
+            network_epoch: PEER_VERSION_EPOCH_2_05,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch21,
             start_height: BITCOIN_TESTNET_STACKS_21_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_22_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_1
+            network_epoch: PEER_VERSION_EPOCH_2_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch22,
             start_height: BITCOIN_TESTNET_STACKS_22_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_23_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_2
+            network_epoch: PEER_VERSION_EPOCH_2_2,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch23,
             start_height: BITCOIN_TESTNET_STACKS_23_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_24_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_3
+            network_epoch: PEER_VERSION_EPOCH_2_3,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch24,
             start_height: BITCOIN_TESTNET_STACKS_24_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_25_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_4
+            network_epoch: PEER_VERSION_EPOCH_2_4,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch25,
             start_height: BITCOIN_TESTNET_STACKS_25_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_30_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_5
+            network_epoch: PEER_VERSION_EPOCH_2_5,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch30,
             start_height: BITCOIN_TESTNET_STACKS_30_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_31_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_0
+            network_epoch: PEER_VERSION_EPOCH_3_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch31,
             start_height: BITCOIN_TESTNET_STACKS_31_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_32_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_1
+            network_epoch: PEER_VERSION_EPOCH_3_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch32,
             start_height: BITCOIN_TESTNET_STACKS_32_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_33_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_2
+            network_epoch: PEER_VERSION_EPOCH_3_2,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch33,
             start_height: BITCOIN_TESTNET_STACKS_33_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_34_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_3
+            network_epoch: PEER_VERSION_EPOCH_3_3,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch34,
             start_height: BITCOIN_TESTNET_STACKS_34_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_40_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_4
+            network_epoch: PEER_VERSION_EPOCH_3_4,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch40,
             start_height: BITCOIN_TESTNET_STACKS_40_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_41_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_0
+            network_epoch: PEER_VERSION_EPOCH_4_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch41,
             start_height: BITCOIN_TESTNET_STACKS_41_BURN_HEIGHT,
             end_height: BITCOIN_TESTNET_STACKS_42_BURN_HEIGHT,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_1
+            network_epoch: PEER_VERSION_EPOCH_4_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch42,
             start_height: BITCOIN_TESTNET_STACKS_42_BURN_HEIGHT,
             end_height: STACKS_EPOCH_MAX,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_2
+            network_epoch: PEER_VERSION_EPOCH_4_2,
         },
-    ]);
-}
+    ])
+});
 
-lazy_static! {
-    pub static ref STACKS_EPOCHS_REGTEST: EpochList = EpochList::new(&[
+pub static STACKS_EPOCHS_REGTEST: LazyLock<EpochList> = LazyLock::new(|| {
+    EpochList::new(&[
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
             start_height: 0,
             end_height: 0,
             block_limit: BLOCK_LIMIT_MAINNET_10,
-            network_epoch: PEER_VERSION_EPOCH_1_0
+            network_epoch: PEER_VERSION_EPOCH_1_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch20,
             start_height: 0,
             end_height: 1000,
             block_limit: BLOCK_LIMIT_REGTEST_20,
-            network_epoch: PEER_VERSION_EPOCH_2_0
+            network_epoch: PEER_VERSION_EPOCH_2_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch2_05,
             start_height: 1000,
             end_height: 2000,
             block_limit: BLOCK_LIMIT_REGTEST_20,
-            network_epoch: PEER_VERSION_EPOCH_2_05
+            network_epoch: PEER_VERSION_EPOCH_2_05,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch21,
             start_height: 2000,
             end_height: 3000,
             block_limit: BLOCK_LIMIT_REGTEST_20,
-            network_epoch: PEER_VERSION_EPOCH_2_1
+            network_epoch: PEER_VERSION_EPOCH_2_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch22,
             start_height: 3000,
             end_height: 4000,
             block_limit: BLOCK_LIMIT_REGTEST_20,
-            network_epoch: PEER_VERSION_EPOCH_2_2
+            network_epoch: PEER_VERSION_EPOCH_2_2,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch23,
             start_height: 4000,
             end_height: 5000,
             block_limit: BLOCK_LIMIT_REGTEST_20,
-            network_epoch: PEER_VERSION_EPOCH_2_3
+            network_epoch: PEER_VERSION_EPOCH_2_3,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch24,
             start_height: 5000,
             end_height: 6000,
             block_limit: BLOCK_LIMIT_REGTEST_20,
-            network_epoch: PEER_VERSION_EPOCH_2_4
+            network_epoch: PEER_VERSION_EPOCH_2_4,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch25,
             start_height: 6000,
             end_height: 7001,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_2_5
+            network_epoch: PEER_VERSION_EPOCH_2_5,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch30,
             start_height: 7001,
             end_height: 8001,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_0
+            network_epoch: PEER_VERSION_EPOCH_3_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch31,
             start_height: 8001,
             end_height: 9001,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_1
+            network_epoch: PEER_VERSION_EPOCH_3_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch32,
             start_height: 9001,
             end_height: 10001,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_2
+            network_epoch: PEER_VERSION_EPOCH_3_2,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch33,
             start_height: 10001,
             end_height: 11001,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_3
+            network_epoch: PEER_VERSION_EPOCH_3_3,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch34,
             start_height: 11001,
             end_height: 12001,
             block_limit: BLOCK_LIMIT_MAINNET_21,
-            network_epoch: PEER_VERSION_EPOCH_3_4
+            network_epoch: PEER_VERSION_EPOCH_3_4,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch40,
             start_height: 12001,
             end_height: 13001,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_0
+            network_epoch: PEER_VERSION_EPOCH_4_0,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch41,
             start_height: 13001,
             end_height: 14001,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_1
+            network_epoch: PEER_VERSION_EPOCH_4_1,
         },
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch42,
             start_height: 14001,
             end_height: STACKS_EPOCH_MAX,
             block_limit: BLOCK_LIMIT_MAINNET_40,
-            network_epoch: PEER_VERSION_EPOCH_4_2
+            network_epoch: PEER_VERSION_EPOCH_4_2,
         },
-    ]);
-}
+    ])
+});
 
 /// Stacks 2.05 epoch marker.  All block-commits in 2.05 must have a memo bitfield with this value
 /// *or greater*.

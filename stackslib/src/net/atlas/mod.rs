@@ -16,9 +16,9 @@
 
 use std::collections::HashSet;
 use std::hash::Hash;
+use std::sync::LazyLock;
 
 use clarity::vm::types::{QualifiedContractIdentifier, SequenceData, Value};
-use lazy_static::lazy_static;
 use regex::Regex;
 use serde::de::{Deserialize, Error as de_Error};
 use serde::ser::Serialize;
@@ -45,9 +45,8 @@ pub const MAX_RETRY_DELAY: u64 = 600; // seconds
 ///  waiting for attachments to be processed.
 pub const ATTACHMENTS_CHANNEL_SIZE: usize = 5;
 
-lazy_static! {
-    pub static ref BNS_CHARS_REGEX: Regex = Regex::new("^([a-z0-9]|[-_])*$").unwrap();
-}
+pub static BNS_CHARS_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("^([a-z0-9]|[-_])*$").unwrap());
 
 const ATTACHMENTS_MAX_SIZE_MIN: u32 = 1_048_576;
 const MAX_UNINSTANTIATED_ATTACHMENTS_MIN: u32 = 50_000;
