@@ -20,7 +20,7 @@ clarity-types = { package = "clarity-types", path = "../clarity-types", default-
 serde = { workspace = true }
 serde_derive = { workspace = true }
 serde_json = { workspace = true }
-regex = "1"
+regex = { workspace = true, features = ["default"] }
 integer-sqrt = "0.1.3"
 slog = { workspace = true }
 stacks_common = { package = "stacks-common", path = "../stacks-common", default-features = false }

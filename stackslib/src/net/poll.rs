@@ -378,14 +378,6 @@ impl NetworkState {
         })?;
 
         // set some helpful defaults
-        // Don't go crazy on TIME_WAIT states; have them all die after 5 seconds
-        stream
-            .set_linger(Some(time::Duration::from_millis(5000)))
-            .map_err(|e| {
-                warn!("Failed to set SO_LINGER: {:?}", &e);
-                net_error::ConnectionError
-            })?;
-
         // Disable Nagle algorithm
         stream.set_nodelay(true).map_err(|_e| {
             warn!("Failed to set TCP_NODELAY: {:?}", &_e);
