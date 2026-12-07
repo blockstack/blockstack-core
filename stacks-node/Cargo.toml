@@ -63,4 +63,4 @@ testing = ["stacks-common/testing", "stacks/testing", "stacks-marf/testing", "cl
 bench-hooks = ["stacks/bench-hooks"]
 
 [package.metadata.pinny]
-allowed = ["ci_skip"]
+allowed = ["ci_skip", "t_cross"]

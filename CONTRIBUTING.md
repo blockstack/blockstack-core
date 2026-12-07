@@ -409,6 +409,7 @@ A test should be marked `#[ignore]` if:
   |-----------------|----------------------------------------------|
   | `t_prop`        | tests related to property testing            |
   | `ci_skip`       | tests to be excluded from automatic CI run   |
+  | `t_cross`       | cross-version scenarios, run by their own CI |
 
 - **Consensus tests use `insta` to record snapshots** and then compare results across runs to ensure that there are no accidental consensus changes.
 1. Install `insta`:
