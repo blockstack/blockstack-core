@@ -79,8 +79,6 @@ pub enum Error {
     InvalidPoW,
     /// Chainwork would decrease by including a given header
     InvalidChainWork,
-    /// Wrong number of bytes for constructing an address
-    InvalidByteSequence,
     /// Configuration error
     ConfigError(String),
     /// Tried to synchronize to a point above the chain tip
@@ -108,7 +106,6 @@ impl fmt::Display for Error {
             Error::MissingHeader => write!(f, "Missing header"),
             Error::InvalidPoW => write!(f, "Invalid proof of work"),
             Error::InvalidChainWork => write!(f, "Chain difficulty cannot decrease"),
-            Error::InvalidByteSequence => write!(f, "Invalid sequence of bytes"),
             Error::ConfigError(ref e_str) => fmt::Display::fmt(e_str, f),
             Error::BlockchainHeight => write!(f, "Value is beyond the end of the blockchain"),
             Error::TimedOut => write!(f, "Request timed out"),
@@ -135,7 +132,6 @@ impl error::Error for Error {
             Error::MissingHeader => None,
             Error::InvalidPoW => None,
             Error::InvalidChainWork => None,
-            Error::InvalidByteSequence => None,
             Error::ConfigError(ref _e_str) => None,
             Error::BlockchainHeight => None,
             Error::TimedOut => None,

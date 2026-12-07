@@ -20,16 +20,33 @@ use stacks_common::deps_common::bech32::{u5, FromBase32, ToBase32};
 use stacks_common::deps_common::bitcoin::blockdata::opcodes::All as BtcOp;
 use stacks_common::deps_common::bitcoin::blockdata::script::Builder as BtcScriptBuilder;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::TxOut;
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 use stacks_common::util::hash::hex_bytes;
 use stacks_common::util::hash::Hash160;
 
-use crate::burnchains::bitcoin::{BitcoinNetworkType, Error as btc_error};
+use crate::burnchains::bitcoin::BitcoinNetworkType;
 use crate::burnchains::Address;
 use crate::chainstate::stacks::{
     C32_ADDRESS_VERSION_MAINNET_MULTISIG, C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
     C32_ADDRESS_VERSION_TESTNET_MULTISIG, C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
 };
+
+/// Error building a Bitcoin address from its parts or from its string encoding
+#[derive(Debug, PartialEq, Eq, Copy, Clone)]
+pub enum Error {
+    /// Wrong number of bytes for constructing an address
+    InvalidByteSequence,
+}
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match *self {
+            Error::InvalidByteSequence => write!(f, "Invalid sequence of bytes"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
 
 #[derive(Debug, PartialEq, Eq, Copy, Clone, Serialize, Deserialize)]
 pub enum LegacyBitcoinAddressType {
@@ -203,28 +220,28 @@ impl LegacyBitcoinAddress {
 
     /// Instantiate a legacy address from a b58check string
     /// Note that the network type will be 'testnet' if there is a testnet or regtest version byte
-    pub fn from_b58(addrb58: &str) -> Result<LegacyBitcoinAddress, btc_error> {
-        let bytes = base58::from_check(addrb58).map_err(|_e| btc_error::InvalidByteSequence)?;
+    pub fn from_b58(addrb58: &str) -> Result<LegacyBitcoinAddress, Error> {
+        let bytes = base58::from_check(addrb58).map_err(|_e| Error::InvalidByteSequence)?;
 
         if bytes.len() != 21 {
             test_debug!("Invalid address: {} bytes", bytes.len());
-            return Err(btc_error::InvalidByteSequence);
+            return Err(Error::InvalidByteSequence);
         }
 
         let Some(version) = bytes.first() else {
-            return Err(btc_error::InvalidByteSequence);
+            return Err(Error::InvalidByteSequence);
         };
 
         let Some((addrtype, network_id)) = legacy_version_byte_to_address_type(*version) else {
             test_debug!("Invalid address: unrecognized version {}", version);
-            return Err(btc_error::InvalidByteSequence);
+            return Err(Error::InvalidByteSequence);
         };
 
         let payload_bytes: &[u8; 20] = bytes
             .get(1..21)
-            .ok_or_else(|| btc_error::InvalidByteSequence)?
+            .ok_or(Error::InvalidByteSequence)?
             .try_into()
-            .map_err(|_| btc_error::InvalidByteSequence)?;
+            .map_err(|_| Error::InvalidByteSequence)?;
 
         Ok(LegacyBitcoinAddress {
             network_id,
@@ -417,14 +434,12 @@ impl BitcoinAddress {
         network_id: BitcoinNetworkType,
         addrtype: LegacyBitcoinAddressType,
         bytes: &[u8],
-    ) -> Result<BitcoinAddress, btc_error> {
+    ) -> Result<BitcoinAddress, Error> {
         if bytes.len() != 20 {
-            return Err(btc_error::InvalidByteSequence);
+            return Err(Error::InvalidByteSequence);
         }
 
-        let my_bytes: &[u8; 20] = bytes
-            .try_into()
-            .map_err(|_| btc_error::InvalidByteSequence)?;
+        let my_bytes: &[u8; 20] = bytes.try_into().map_err(|_| Error::InvalidByteSequence)?;
 
         Ok(BitcoinAddress::Legacy(LegacyBitcoinAddress {
             network_id,
@@ -437,14 +452,12 @@ impl BitcoinAddress {
     pub fn from_bytes_segwit_p2wpkh(
         network_id: BitcoinNetworkType,
         bytes: &[u8],
-    ) -> Result<BitcoinAddress, btc_error> {
+    ) -> Result<BitcoinAddress, Error> {
         if bytes.len() != 20 {
-            return Err(btc_error::InvalidByteSequence);
+            return Err(Error::InvalidByteSequence);
         }
 
-        let my_bytes: &[u8; 20] = bytes
-            .try_into()
-            .map_err(|_| btc_error::InvalidByteSequence)?;
+        let my_bytes: &[u8; 20] = bytes.try_into().map_err(|_| Error::InvalidByteSequence)?;
 
         Ok(BitcoinAddress::Segwit(SegwitBitcoinAddress::P2WPKH(
             network_id, *my_bytes,
@@ -558,7 +571,7 @@ impl BitcoinAddress {
         }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn from_segwit(mainnet: bool, scriptpubkey_hex: &str) -> BitcoinAddress {
         let scriptpubkey = hex_bytes(scriptpubkey_hex).unwrap();
         BitcoinAddress::try_from_segwit(mainnet, &scriptpubkey)
@@ -579,7 +592,7 @@ impl BitcoinAddress {
         None
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     pub fn from_legacy(mainnet: bool, scriptpubkey_hex: &str) -> BitcoinAddress {
         let network_id = if mainnet {
             BitcoinNetworkType::Mainnet

@@ -173,8 +173,9 @@ pub mod pox4 {
         signer_key.sign(msg_hash.as_bytes())
     }
 
+    /// Checks the signer-key message hash against the one computed by `pox-4.clar`.
     #[cfg(test)]
-    mod tests {
+    mod contract_tests {
         use clarity::vm::clarity::{ClarityConnection, TransactionConnection};
         use clarity::vm::costs::LimitedCostTracker;
         use clarity::vm::resource_limiter::ResourceBudget;
@@ -183,7 +184,6 @@ pub mod pox4 {
         use stacks_common::address::AddressHashMode;
         use stacks_common::consts::CHAIN_ID_TESTNET;
         use stacks_common::types::chainstate::StacksAddress;
-        use stacks_common::util::hash::to_hex;
         use stacks_common::util::secp256k1::Secp256k1PublicKey;
 
         use super::*;
@@ -390,14 +390,20 @@ pub mod pox4 {
             );
             assert_ne!(expected_hash.clone(), result.as_slice());
         }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use stacks_common::consts::CHAIN_ID_TESTNET;
+        use stacks_common::util::hash::to_hex;
+
+        use super::*;
 
         #[test]
         /// Fixture message hash to test against in other libraries
         fn test_sig_hash_fixture() {
             let fixture = "ec5b88aa81a96a6983c26cdba537a13d253425348ffc0ba6b07130869b025a2d";
             let pox_addr = PoxAddress::standard_burn_address(false);
-            let pubkey_hex = "0206952cd8813a64f7b97144c984015490a8f9c5778e8f928fbc8aa6cbf02f48e6";
-            let pubkey = Secp256k1PublicKey::from_hex(pubkey_hex).unwrap();
             let reward_cycle: u128 = 1;
             let lock_period = 12;
             let auth_id = 111;
