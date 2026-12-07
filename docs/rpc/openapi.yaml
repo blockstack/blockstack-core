@@ -205,6 +205,8 @@ components:
       $ref: ./components/schemas/block-view.schema.yaml
     GetStackerSet:
       $ref: ./components/schemas/get-stacker-set.schema.yaml
+    GetStackerSetCalculationBlock:
+      $ref: ./components/schemas/get-stacker-set-calculation-block.schema.yaml
     TenureBlocks:
       $ref: ./components/schemas/tenure-blocks.schema.yaml
     ExecutionCost:
@@ -1039,6 +1041,76 @@ paths:
                   $ref: "./components/examples/get-stacker-set-400.example.json"
         "404":
           description: Reward cycle not found or does not exist
+          content:
+            text/plain:
+              schema:
+                type: string
+              example: "No such file or directory"
+
+  /v3/stacker_set_calculation_block/{cycle_number}:
+    get:
+      summary: Fetch the Nakamoto block which calculated the stacker and signer set for a given cycle.
+      tags:
+        - Signers
+      security: []
+      operationId: getStackerSetCalculationBlock
+      description: |
+        Used to get metadata of the Nakamoto block which calculated the stacker
+        and signer set for a given cycle. This is the first Stacks block, in the
+        fork of the requested tip, of the prepare phase for the cycle, and it is
+        the block from which `/v3/stacker_set/{cycle_number}` reads the set.
+
+        This fails with the same error as `/v3/stacker_set/{cycle_number}` when
+        the set is not available. It also fails, with an `err_type` of `other`,
+        if the block is not a Nakamoto block: this is the case for the sets
+        calculated before the first Nakamoto reward cycle started, including
+        the set of that cycle.
+      parameters:
+        - name: cycle_number
+          in: path
+          required: true
+          description: reward cycle number
+          schema:
+            type: integer
+        - $ref: ./components/parameters/tip.yaml
+      responses:
+        "200":
+          description: The block which calculated the reward set of the given reward cycle
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/GetStackerSetCalculationBlock"
+              examples:
+                stacker-set-calculation-block:
+                  $ref: "./components/examples/get-stacker-set-calculation-block.example.json"
+        "400":
+          description: Could not fetch the given reward set, or it was not calculated by a Nakamoto block
+          content:
+            application/json:
+              schema:
+                type: object
+                required:
+                  - response
+                  - err_msg
+                properties:
+                  response:
+                    type: string
+                    enum: ["error"]
+                    description: Response status
+                  err_type:
+                    type: string
+                    description: Error type classification
+                  err_msg:
+                    type: string
+                    description: Detailed error message
+              examples:
+                stacker-set-error:
+                  $ref: "./components/examples/get-stacker-set-400.example.json"
+        "404":
+          description: |
+            The node has no Stacks chain tip, or could not load the unconfirmed tip. A `tip` which
+            names an unknown block gives the 400 response with an `err_type` of
+            `not_available_try_again`.
           content:
             text/plain:
               schema:

@@ -18,19 +18,17 @@ use std::borrow::Borrow;
 use std::fmt;
 use std::io::{Read, Write};
 use std::ops::Deref;
+use std::sync::LazyLock;
 
 use clarity::vm::errors::ClarityTypeError;
 use clarity::vm::representations::MAX_STRING_LEN as CLARITY_MAX_STRING_LENGTH;
-use lazy_static::lazy_static;
 use regex::Regex;
 pub use stacks_codec::strings::StacksString;
 use stacks_common::codec::{read_next, write_next, Error as codec_error, StacksMessageCodec};
 use url;
 
-lazy_static! {
-    static ref URL_STRING_REGEX: Regex =
-        Regex::new(r#"^[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;%=-]*$"#).unwrap();
-}
+static URL_STRING_REGEX: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^[a-zA-Z0-9._~:/?#\[\]@!$&'()*+,;%=-]*$"#).unwrap());
 
 guarded_string!(
     UrlString,

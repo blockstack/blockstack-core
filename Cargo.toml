@@ -40,7 +40,6 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 clap = { version = "4.6.7", features = ["derive"] }
 ed25519-dalek = { version = "3.0.0", default-features = false }
 hashbrown = { version = "0.17.1", default-features = false, features = ["default-hasher", "inline-more"] }
-lazy_static = "1.4.0"
 madhouse = { git = "https://github.com/stacks-network/madhouse-rs.git", rev = "f83f8ea649182c40b9dbd1b90f8de86261b91fe7" } #v0.2.1
 nix = { version = "0.31.4", default-features = false }
 pinny = { git = "https://github.com/stx-labs/pinny-rs.git", rev = "3bea6ff21de328abbfd17b0c0104dfc2aba6be49" }

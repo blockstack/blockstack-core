@@ -33,9 +33,8 @@ use crate::util_lib::db::{sqlite_open, DBConn, Error as DatabaseError};
 mod prometheus;
 
 #[cfg(feature = "monitoring_prom")]
-lazy_static::lazy_static! {
-    static ref GLOBAL_BURNCHAIN_SIGNER: std::sync::Mutex<Option<BurnchainSigner>> = std::sync::Mutex::new(None);
-}
+static GLOBAL_BURNCHAIN_SIGNER: std::sync::Mutex<Option<BurnchainSigner>> =
+    std::sync::Mutex::new(None);
 
 pub fn increment_rpc_calls_counter() {
     #[cfg(feature = "monitoring_prom")]
