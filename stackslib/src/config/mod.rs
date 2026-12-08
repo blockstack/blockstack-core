@@ -1074,10 +1074,16 @@ impl Config {
         path
     }
 
-    /// Returns the path `{get_chainstate_path()}/estimates`, and ensures it exists.
-    pub fn get_estimates_path(&self) -> PathBuf {
+    /// Returns the path `{get_chainstate_path()}/estimates` without creating it.
+    fn get_estimates_dir_path(&self) -> PathBuf {
         let mut path = self.get_chainstate_path();
         path.push("estimates");
+        path
+    }
+
+    /// Returns the path `{get_chainstate_path()}/estimates`, and ensures it exists.
+    pub fn get_estimates_path(&self) -> PathBuf {
+        let path = self.get_estimates_dir_path();
         fs::create_dir_all(&path).unwrap_or_else(|_| {
             panic!(
                 "Failed to create `estimates` directory at {}",
@@ -2519,7 +2525,7 @@ impl Config {
     /// Open the configured cost estimator in read-only mode.
     /// Returns `None` if no cost estimator is configured or its database has not been initialized yet.
     pub fn make_cost_estimator_readonly(&self) -> Option<Box<dyn CostEstimator>> {
-        let mut estimates_path = self.get_estimates_path();
+        let mut estimates_path = self.get_estimates_dir_path();
         match self.estimation.cost_estimator.as_ref()? {
             CostEstimatorName::NaivePessimistic => {
                 estimates_path.push("cost_estimator_pessimistic.sqlite");
@@ -2541,7 +2547,7 @@ impl Config {
     /// Returns `None` if no fee estimator is configured or its database has not been initialized yet.
     pub fn make_fee_estimator_readonly(&self) -> Option<Box<dyn FeeEstimator>> {
         let metric = self.make_cost_metric()?;
-        let mut estimates_path = self.get_estimates_path();
+        let mut estimates_path = self.get_estimates_dir_path();
         match self.estimation.fee_estimator.as_ref()? {
             FeeEstimatorName::ScalarFeeRate => {
                 estimates_path.push("fee_estimator_scalar_rate.sqlite");

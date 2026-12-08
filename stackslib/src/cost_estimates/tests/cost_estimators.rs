@@ -971,3 +971,42 @@ fn test_estimators_open_readonly_under_write_lock() {
     assert_eq!(scalar_ro.get_rate_estimates().unwrap(), expected_scalar);
     drop(scalar_write_tx);
 }
+
+#[test]
+fn test_config_readonly_estimator_factories_do_not_create_dirs() {
+    use crate::config::{Config, CostEstimatorName, CostMetricName, FeeEstimatorName};
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Missing working_dir: factories return None without creating the estimates directory.
+    let missing_working_dir = dir.path().join("missing-working-dir");
+    let mut config = Config::default();
+    config.node.working_dir = missing_working_dir.to_str().unwrap().to_string();
+    config.estimation.cost_estimator = Some(CostEstimatorName::NaivePessimistic);
+    config.estimation.fee_estimator = Some(FeeEstimatorName::FuzzedWeightedMedianFeeRate);
+    config.estimation.cost_metric = Some(CostMetricName::ProportionDotProduct);
+
+    assert!(config.make_cost_estimator_readonly().is_none());
+    assert!(config.make_fee_estimator_readonly().is_none());
+    assert!(
+        !missing_working_dir.exists(),
+        "readonly estimator factories must not create missing working/estimates directories"
+    );
+
+    config.estimation.fee_estimator = Some(FeeEstimatorName::ScalarFeeRate);
+    assert!(config.make_fee_estimator_readonly().is_none());
+    assert!(
+        !missing_working_dir.exists(),
+        "readonly scalar fee estimator factory must not create missing directories"
+    );
+
+    // 2. Uncreatable parent path (regular file at working_dir): factories return None instead of panicking.
+    let blocking_file = dir.path().join("not-a-directory");
+    std::fs::write(&blocking_file, b"file").unwrap();
+    config.node.working_dir = blocking_file.to_str().unwrap().to_string();
+
+    assert!(config.make_cost_estimator_readonly().is_none());
+    assert!(config.make_fee_estimator_readonly().is_none());
+    config.estimation.fee_estimator = Some(FeeEstimatorName::FuzzedWeightedMedianFeeRate);
+    assert!(config.make_fee_estimator_readonly().is_none());
+}
