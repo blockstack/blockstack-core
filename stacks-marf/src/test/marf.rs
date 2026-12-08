@@ -1997,6 +1997,14 @@ fn test_marf_from_path_readonly_under_write_lock() {
         ro_marf.get(&block_1, "hello").unwrap(),
         Some(MARFValue::from(42u32))
     );
+    let (val, proof) = ro_marf.get_with_proof(&block_1, "hello").unwrap().unwrap();
+    assert_eq!(val, MARFValue::from(42u32));
+    assert!(proof.verify(
+        &TrieHash::from_key("hello"),
+        &val,
+        &ro_marf.get_root_hash_at(&block_1).unwrap(),
+        &HashMap::new(),
+    ));
     assert_matches!(ro_marf.begin_tx().err(), Some(Error::ReadOnlyError));
 
     drop(write_tx);
@@ -2049,6 +2057,22 @@ fn test_marf_from_path_unconfirmed_readonly_under_write_lock() {
             .unwrap(),
         Some(MARFValue::from(99u32))
     );
+    let (val, proof) = ro_unconfirmed
+        .get_with_proof(&unconfirmed_tip, "unconfirmed-k")
+        .unwrap()
+        .unwrap();
+    assert_eq!(val, MARFValue::from(99u32));
+    let mut root_to_block = HashMap::new();
+    root_to_block.insert(
+        ro_unconfirmed.get_root_hash_at(&block_1).unwrap(),
+        block_1.clone(),
+    );
+    assert!(proof.verify(
+        &TrieHash::from_key("unconfirmed-k"),
+        &val,
+        &ro_unconfirmed.get_root_hash_at(&unconfirmed_tip).unwrap(),
+        &root_to_block,
+    ));
     assert_matches!(ro_unconfirmed.begin_tx().err(), Some(Error::ReadOnlyError));
 
     drop(write_tx);

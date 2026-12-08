@@ -3066,10 +3066,6 @@ impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
         node: &TrieNodeType,
         w: &mut W,
     ) -> Result<(), Error> {
-        if self.data.readonly {
-            return Err(Error::ReadOnlyError);
-        }
-
         trace!("write_children_hashes for {:?}", node);
 
         let mut map = TrieSqlHashMapCursor {
