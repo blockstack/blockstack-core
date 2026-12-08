@@ -1,0 +1,1 @@
+Added true SQLite read-only open paths for MARF, `StacksChainState`, `SortitionDB`, and cost/fee estimators, removed `EphemeralMarfStore`'s write-locking DDL view cycle, and switched streaming RPC handlers to read-only chainstate handles ([#7950](https://github.com/stacks-network/stacks-core/pull/7950)).
