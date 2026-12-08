@@ -32,7 +32,7 @@ use stacks_common::util::hash::{hex_bytes, to_hex, Sha512Trunc256Sum};
 use stacks_common::util::vrf::*;
 use stacks_marf::file::TrieFile;
 use stacks_marf::marf::{test_override_marf_compression, MARFOpenOpts, MarfConnection, MARF};
-use stacks_marf::ClarityMarfTrieId;
+use stacks_marf::{ClarityMarfTrieId, Error as MarfError};
 
 #[cfg(test)]
 use crate::burnchains::BurnchainStateTransitionOps;
@@ -2753,13 +2753,26 @@ impl SortitionDB {
     /// This function also enables SQLite foreign key enforcement.
     fn open_index(
         marf_path: &str,
+        readwrite: bool,
         marf_opts: Option<MARFOpenOpts>,
     ) -> Result<MARF<SortitionId>, db_error> {
-        test_debug!("Open MARF index at {}", marf_path);
+        test_debug!(
+            "Open {} MARF index at {}",
+            if readwrite { "readwrite" } else { "readonly" },
+            marf_path
+        );
         let mut open_opts = marf_opts.unwrap_or(MARFOpenOpts::default());
         open_opts.external_blobs = TrieFile::exists(marf_path)?;
         test_override_marf_compression(&mut open_opts);
-        let marf = MARF::from_path(marf_path, open_opts).map_err(|_e| db_error::Corruption)?;
+        let marf = if readwrite {
+            MARF::from_path(marf_path, open_opts)
+        } else {
+            MARF::from_path_readonly(marf_path, open_opts)
+        }
+        .map_err(|e| match e {
+            MarfError::NotFoundError => db_error::NoDBError,
+            _ => db_error::Corruption,
+        })?;
         sql_pragma(marf.sqlite_conn(), "foreign_keys", &true)?;
         Ok(marf)
     }
@@ -2773,6 +2786,9 @@ impl SortitionDB {
         pox_constants: PoxConstants,
         marf_opts: Option<MARFOpenOpts>,
     ) -> Result<SortitionDB, db_error> {
+        if !readwrite && fs::metadata(path).is_err() {
+            return Err(db_error::NoDBError);
+        }
         let index_path = db_mkdirs(path)?;
         debug!(
             "Open sortdb as '{}', with index as '{}'",
@@ -2780,7 +2796,7 @@ impl SortitionDB {
             index_path
         );
 
-        let marf = SortitionDB::open_index(&index_path, marf_opts.clone())?;
+        let marf = SortitionDB::open_index(&index_path, readwrite, marf_opts.clone())?;
         let (first_block_height, first_burn_header_hash) =
             SortitionDB::get_first_block_height_and_hash(marf.sqlite_conn())?;
 
@@ -2805,6 +2821,16 @@ impl SortitionDB {
         Self::open(
             &self.path,
             self.readwrite,
+            self.pox_constants.clone(),
+            self.marf_opts.clone(),
+        )
+    }
+
+    /// Open a new read-only copy of this SortitionDB.
+    pub fn reopen_readonly(&self) -> Result<SortitionDB, db_error> {
+        Self::open(
+            &self.path,
+            false,
             self.pox_constants.clone(),
             self.marf_opts.clone(),
         )
@@ -2847,7 +2873,7 @@ impl SortitionDB {
             index_path
         );
 
-        let marf = SortitionDB::open_index(&index_path, marf_opts.clone())?;
+        let marf = SortitionDB::open_index(&index_path, readwrite, marf_opts.clone())?;
 
         let mut db = SortitionDB {
             path: path.to_string(),
@@ -3164,7 +3190,7 @@ impl SortitionDB {
             return Err(db_error::NoDBError);
         }
         let index_path = db_mkdirs(path)?;
-        let marf = SortitionDB::open_index(&index_path, None)?;
+        let marf = SortitionDB::open_index(&index_path, false, None)?;
         SortitionDB::get_schema_version(marf.sqlite_conn())
     }
 
@@ -3176,7 +3202,7 @@ impl SortitionDB {
             return Err(db_error::NoDBError);
         }
         let index_path = db_mkdirs(path)?;
-        let marf = SortitionDB::open_index(&index_path, None)?;
+        let marf = SortitionDB::open_index(&index_path, false, None)?;
         let sql = "SELECT MAX(block_height) FROM snapshots";
         Ok(query_rows(marf.sqlite_conn(), sql, NO_PARAMS)?
             .pop()
@@ -3561,7 +3587,7 @@ impl SortitionDB {
             SortitionDB::open(path, false, PoxConstants::mainnet_default(), None)
         {
             let index_path = db_mkdirs(path)?;
-            let marf = SortitionDB::open_index(&index_path, None)?;
+            let marf = SortitionDB::open_index(&index_path, true, None)?;
             let mut db = SortitionDB {
                 path: path.to_string(),
                 marf,
@@ -7052,7 +7078,7 @@ pub mod tests {
                 if readwrite { "readwrite" } else { "readonly" }
             );
 
-            let marf = SortitionDB::open_index(&index_path, None)?;
+            let marf = SortitionDB::open_index(&index_path, readwrite, None)?;
 
             let mut db = SortitionDB {
                 path: path.to_string(),
@@ -11994,5 +12020,71 @@ pub mod tests {
             let sortition_Cp_tip = get_stacks_tip_at_sortition(&db, &sortition_Cp.sortition_id);
             assert!(sortition_Cp_tip.is_none());
         }
+    }
+
+    #[test]
+    fn test_sortdb_open_readonly_under_write_lock() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing_path = dir.path().join("does-not-exist");
+        assert!(matches!(
+            SortitionDB::open(
+                missing_path.to_str().unwrap(),
+                false,
+                PoxConstants::test_default(),
+                None,
+            ),
+            Err(db_error::NoDBError)
+        ));
+        assert!(
+            !missing_path.exists(),
+            "readonly open must not create missing sortition DB directory"
+        );
+
+        let db_path = dir.path().join("sortdb");
+        let db_path_str = db_path.to_str().unwrap();
+        let first_block_height = 123;
+        let first_burn_hash = BurnchainHeaderHash::from_hex(
+            "0000000000000000000000000000000000000000000000000000000000000000",
+        )
+        .unwrap();
+
+        let mut rw_db = SortitionDB::connect(
+            db_path_str,
+            first_block_height,
+            &first_burn_hash,
+            get_epoch_time_secs(),
+            &StacksEpoch::unit_test_up_to(first_block_height, StacksEpochId::Epoch2_05),
+            PoxConstants::test_default(),
+            None,
+            true,
+            None,
+        )
+        .unwrap();
+
+        // Hold an active SQLite write lock (BEGIN IMMEDIATE) on the sortition MARF database.
+        let write_tx = rw_db.marf.storage_tx().unwrap();
+
+        // Opening read-only, reopening read-only, and metadata helpers must succeed without
+        // blocking on the active write lock.
+        let mut ro_db =
+            SortitionDB::open(db_path_str, false, PoxConstants::test_default(), None).unwrap();
+        let reopened_ro = ro_db.reopen_readonly().unwrap();
+
+        let tip = SortitionDB::get_canonical_burn_chain_tip(reopened_ro.conn()).unwrap();
+        assert_eq!(tip.block_height, first_block_height);
+        assert_eq!(tip.burn_header_hash, first_burn_hash);
+
+        assert!(SortitionDB::get_db_version_from_path(db_path_str)
+            .unwrap()
+            .is_some());
+        assert_eq!(
+            SortitionDB::get_highest_block_height_from_path(db_path_str).unwrap(),
+            first_block_height
+        );
+
+        // Attempting to begin a write transaction on the read-only handle must fail cleanly.
+        assert!(matches!(ro_db.tx_begin(), Err(db_error::ReadOnly)));
+
+        drop(write_tx);
     }
 }

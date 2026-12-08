@@ -786,5 +786,128 @@ fn prop_ephemeral_tip_height_matches_current() {
     });
 }
 
+/// Verify that `MarfedKV::open_readonly` and `EphemeralMarfStore` (`begin_ephemeral`) never
+/// acquire a SQLite write lock on the on-disk Clarity MARF database, and that contract metadata
+/// lookups check the RAM-backed ephemeral DB before falling back to the on-disk MARF.
+#[test]
+fn test_ephemeral_marf_no_write_lock_and_metadata_fallback() {
+    use clarity::vm::types::QualifiedContractIdentifier;
+    use stacks_common::util::hash::Sha512Trunc256Sum;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_str().unwrap();
+
+    let mut marfed_kv = MarfedKV::open(
+        path,
+        None,
+        Some(MARFOpenOpts::new(TrieHashCalculationMode::Deferred, false)),
+    )
+    .unwrap();
+
+    let block_1 = StacksBlockId([0x11; 32]);
+    let target_block_id = StacksBlockId([0xf0; 32]);
+    let disk_contract = QualifiedContractIdentifier::parse(
+        "ST2JHG361ZXG51QTKY2NQCVBPPRRE2KZB1HR05NNC.disk-contract",
+    )
+    .unwrap();
+    let eph_contract = QualifiedContractIdentifier::parse(
+        "ST2JHG361ZXG51QTKY2NQCVBPPRRE2KZB1HR05NNC.eph-contract",
+    )
+    .unwrap();
+
+    {
+        let mut marf = marfed_kv.begin(&StacksBlockId::sentinel(), &target_block_id);
+        let commitment = marf.make_contract_commitment(Sha512Trunc256Sum([0xaa; 32]));
+        marf.put_all_data(vec![
+            ("disk-key".to_string(), "disk-val".to_string()),
+            (
+                clarity::vm::database::clarity_store::make_contract_hash_key(&disk_contract),
+                commitment,
+            ),
+        ])
+        .unwrap();
+        marf.insert_metadata(&disk_contract, "meta-k", "disk-meta")
+            .unwrap();
+        marf.commit_to_processed_block(&block_1).unwrap();
+    }
+
+    // Hold an active SQLite write lock (BEGIN IMMEDIATE) on the on-disk Clarity MARF.
+    let write_tx = marfed_kv.get_marf().storage_tx().unwrap();
+
+    // Opening read-only and starting an ephemeral MARF must NOT acquire any write lock on
+    // the on-disk `marf.sqlite`.
+    let mut ro_kv = MarfedKV::open_readonly(
+        path,
+        None,
+        Some(MARFOpenOpts::new(TrieHashCalculationMode::Deferred, false)),
+    )
+    .unwrap();
+
+    let ephemeral_tip = StacksBlockId([0xee; 32]);
+    {
+        let mut eph = ro_kv.begin_ephemeral(&block_1, &ephemeral_tip).unwrap();
+
+        // Reads of on-disk data and metadata work while the write lock is held.
+        assert_eq!(
+            eph.get_data("disk-key").unwrap(),
+            Some("disk-val".to_string())
+        );
+        assert_eq!(
+            eph.get_metadata(&disk_contract, "meta-k").unwrap(),
+            Some("disk-meta".to_string())
+        );
+        assert_eq!(
+            eph.get_metadata_manual(0, &disk_contract, "meta-k")
+                .unwrap(),
+            Some("disk-meta".to_string())
+        );
+
+        // Writes to ephemeral data and metadata stay purely in RAM and are immediately readable.
+        let eph_commitment = eph.make_contract_commitment(Sha512Trunc256Sum([0xbb; 32]));
+        eph.put_all_data(vec![
+            ("eph-key".to_string(), "eph-val".to_string()),
+            (
+                clarity::vm::database::clarity_store::make_contract_hash_key(&eph_contract),
+                eph_commitment,
+            ),
+        ])
+        .unwrap();
+        eph.insert_metadata(&eph_contract, "meta-k", "eph-meta")
+            .unwrap();
+
+        assert_eq!(
+            eph.get_data("eph-key").unwrap(),
+            Some("eph-val".to_string())
+        );
+        assert_eq!(
+            eph.get_metadata(&eph_contract, "meta-k").unwrap(),
+            Some("eph-meta".to_string())
+        );
+        // Disk-backed metadata remains visible after ephemeral writes.
+        assert_eq!(
+            eph.get_metadata(&disk_contract, "meta-k").unwrap(),
+            Some("disk-meta".to_string())
+        );
+
+        eph.drop_current_trie();
+    }
+
+    // Ephemeral data was not persisted; disk data remains intact.
+    {
+        let mut ro_store = ro_kv.begin_read_only(Some(&block_1));
+        assert_eq!(ro_store.get_data("eph-key").unwrap(), None);
+        assert_eq!(
+            ro_store.get_data("disk-key").unwrap(),
+            Some("disk-val".to_string())
+        );
+        assert_eq!(
+            ro_store.get_metadata(&disk_contract, "meta-k").unwrap(),
+            Some("disk-meta".to_string())
+        );
+    }
+
+    drop(write_tx);
+}
+
 // Test TODO:
 // * stacks 2.x test

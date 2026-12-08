@@ -106,6 +106,35 @@ impl MarfedKV {
         Ok(marf)
     }
 
+    fn setup_db_readonly(
+        path_str: &str,
+        unconfirmed: bool,
+        marf_opts: Option<MARFOpenOpts>,
+    ) -> Result<MARF<StacksBlockId>, VmExecutionError> {
+        let mut path = PathBuf::from(path_str);
+        path.push("marf.sqlite");
+        let marf_path = path
+            .to_str()
+            .ok_or_else(|| VmInternalError::BadFileName)?
+            .to_string();
+
+        let mut marf_opts = marf_opts.unwrap_or(MARFOpenOpts::default());
+        marf_opts.external_blobs = true;
+
+        test_override_marf_compression(&mut marf_opts);
+
+        let marf: MARF<StacksBlockId> = if unconfirmed {
+            MARF::from_path_unconfirmed_readonly(&marf_path, marf_opts)
+                .map_err(|err| VmInternalError::MarfFailure(err.to_string()))?
+        } else {
+            MARF::from_path_readonly(&marf_path, marf_opts)
+                .map_err(|err| VmInternalError::MarfFailure(err.to_string()))?
+        };
+
+        SqliteConnection::check_schema(marf.sqlite_conn())?;
+        Ok(marf)
+    }
+
     pub fn open(
         path_str: &str,
         miner_tip: Option<&StacksBlockId>,
@@ -124,12 +153,52 @@ impl MarfedKV {
         })
     }
 
+    /// Open an existing Clarity MARF in read-only mode.
+    /// Neither the SQLite database nor the external blobs file is opened for writing, and no
+    /// schema initialization or write locks are taken.
+    pub fn open_readonly(
+        path_str: &str,
+        miner_tip: Option<&StacksBlockId>,
+        marf_opts: Option<MARFOpenOpts>,
+    ) -> Result<MarfedKV, VmExecutionError> {
+        let marf = MarfedKV::setup_db_readonly(path_str, false, marf_opts)?;
+        let chain_tip = match miner_tip {
+            Some(miner_tip) => miner_tip.clone(),
+            None => StacksBlockId::sentinel(),
+        };
+
+        Ok(MarfedKV {
+            marf,
+            chain_tip,
+            ephemeral_marf: None,
+        })
+    }
+
     pub fn open_unconfirmed(
         path_str: &str,
         miner_tip: Option<&StacksBlockId>,
         marf_opts: Option<MARFOpenOpts>,
     ) -> Result<MarfedKV, VmExecutionError> {
         let marf = MarfedKV::setup_db(path_str, true, marf_opts)?;
+        let chain_tip = match miner_tip {
+            Some(miner_tip) => miner_tip.clone(),
+            None => StacksBlockId::sentinel(),
+        };
+
+        Ok(MarfedKV {
+            marf,
+            chain_tip,
+            ephemeral_marf: None,
+        })
+    }
+
+    /// Open an existing unconfirmed Clarity MARF in read-only mode.
+    pub fn open_unconfirmed_readonly(
+        path_str: &str,
+        miner_tip: Option<&StacksBlockId>,
+        marf_opts: Option<MARFOpenOpts>,
+    ) -> Result<MarfedKV, VmExecutionError> {
+        let marf = MarfedKV::setup_db_readonly(path_str, true, marf_opts)?;
         let chain_tip = match miner_tip {
             Some(miner_tip) => miner_tip.clone(),
             None => StacksBlockId::sentinel(),
@@ -329,16 +398,6 @@ impl MarfedKV {
             // unreachable since self.ephemeral_marf is already assigned
             unreachable!();
         };
-
-        // attach the disk-backed MARF to the ephemeral MARF
-        EphemeralMarfStore::attach_read_only_marf(ephemeral_marf, &read_only_marf).map_err(
-            |e| {
-                VmInternalError::Expect(format!(
-                    "Failed to attach read-only MARF to ephemeral MARF: {:?}",
-                    &e
-                ))
-            },
-        )?;
 
         let mut tx = ephemeral_marf.begin_tx().map_err(|e| {
             VmInternalError::Expect(format!("Failed to open ephemeral MARF tx: {:?}", &e))

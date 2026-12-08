@@ -870,3 +870,104 @@ fn test_cost_estimator_epochs_independent() {
         cost_205,
     );
 }
+
+#[test]
+fn test_estimators_open_readonly_under_write_lock() {
+    use rusqlite::OpenFlags;
+    use stacks_common::util::db::{sqlite_open, tx_begin_immediate};
+
+    use crate::cost_estimates::fee_medians::WeightedMedianFeeRateEstimator;
+    use crate::cost_estimates::fee_scalar::ScalarFeeRateEstimator;
+    use crate::cost_estimates::metrics::UnitMetric;
+    use crate::cost_estimates::{FeeEstimator, FeeRateEstimate};
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // Missing files fail cleanly without creating files on disk.
+    let missing = dir.path().join("missing.sqlite");
+    assert!(PessimisticEstimator::open_readonly(&missing, false).is_err());
+    assert!(WeightedMedianFeeRateEstimator::open_readonly(&missing, UnitMetric, 5).is_err());
+    assert!(ScalarFeeRateEstimator::open_readonly(&missing, UnitMetric).is_err());
+    assert!(
+        !missing.exists(),
+        "readonly open must not create missing estimator DB"
+    );
+
+    // 1. PessimisticEstimator
+    let cost_db_path = dir.path().join("cost.sqlite");
+    let mut cost_rw = PessimisticEstimator::open(&cost_db_path, false).unwrap();
+    let expected_cost = ExecutionCost {
+        write_length: 11,
+        write_count: 12,
+        read_length: 13,
+        read_count: 14,
+        runtime: 15,
+    };
+    cost_rw.notify_block(
+        &[make_dummy_cc_tx(
+            "contract-1",
+            "func1",
+            expected_cost.clone(),
+        )],
+        &BLOCK_LIMIT_MAINNET_20,
+        &StacksEpochId::Epoch21,
+    );
+
+    let mut cost_lock_conn =
+        sqlite_open(&cost_db_path, OpenFlags::SQLITE_OPEN_READ_WRITE, false).unwrap();
+    let cost_write_tx = tx_begin_immediate(&mut cost_lock_conn).unwrap();
+    let cost_ro = PessimisticEstimator::open_readonly(&cost_db_path, false).unwrap();
+    assert_eq!(
+        cost_ro
+            .estimate_cost(
+                &make_dummy_cc_payload("contract-1", "func1"),
+                &StacksEpochId::Epoch21
+            )
+            .unwrap(),
+        expected_cost
+    );
+    drop(cost_write_tx);
+
+    // 2. WeightedMedianFeeRateEstimator & ScalarFeeRateEstimator
+    let median_db_path = dir.path().join("median_fee.sqlite");
+    let mut median_rw =
+        WeightedMedianFeeRateEstimator::open(&median_db_path, UnitMetric, 5).unwrap();
+    let block_receipt =
+        crate::cost_estimates::tests::common::make_block_receipt(vec![make_dummy_cc_tx(
+            "contract-1",
+            "func1",
+            ExecutionCost {
+                write_length: 1,
+                write_count: 1,
+                read_length: 1,
+                read_count: 1,
+                runtime: 100,
+            },
+        )]);
+    median_rw
+        .notify_block(&block_receipt, &BLOCK_LIMIT_MAINNET_20)
+        .unwrap();
+    let expected_median = median_rw.get_rate_estimates().unwrap();
+
+    let mut median_lock_conn =
+        sqlite_open(&median_db_path, OpenFlags::SQLITE_OPEN_READ_WRITE, false).unwrap();
+    let median_write_tx = tx_begin_immediate(&mut median_lock_conn).unwrap();
+    let median_ro =
+        WeightedMedianFeeRateEstimator::open_readonly(&median_db_path, UnitMetric, 5).unwrap();
+    assert_eq!(median_ro.get_rate_estimates().unwrap(), expected_median);
+    drop(median_write_tx);
+
+    let scalar_db_path = dir.path().join("scalar_fee.sqlite");
+    let mut scalar_rw = ScalarFeeRateEstimator::open(&scalar_db_path, UnitMetric).unwrap();
+    scalar_rw
+        .notify_block(&block_receipt, &BLOCK_LIMIT_MAINNET_20)
+        .unwrap();
+    let expected_scalar: FeeRateEstimate = scalar_rw.get_rate_estimates().unwrap();
+
+    let mut scalar_lock_conn =
+        sqlite_open(&scalar_db_path, OpenFlags::SQLITE_OPEN_READ_WRITE, false).unwrap();
+    let scalar_write_tx = tx_begin_immediate(&mut scalar_lock_conn).unwrap();
+    let scalar_ro = ScalarFeeRateEstimator::open_readonly(&scalar_db_path, UnitMetric).unwrap();
+    assert_eq!(scalar_ro.get_rate_estimates().unwrap(), expected_scalar);
+    drop(scalar_write_tx);
+}

@@ -87,7 +87,7 @@ impl StacksIndexedMicroblockStream {
             parent_index_block_hash,
             num_items_buf,
             num_items_ptr: 0,
-            chainstate_db: chainstate.reopen_db()?,
+            chainstate_db: chainstate.reopen_db_readonly()?,
         })
     }
 }

@@ -91,7 +91,7 @@ impl NakamotoTenureStream {
     ) -> Result<Self, ChainError> {
         let block_stream =
             NakamotoBlockStream::new(chainstate, block_id, consensus_hash, parent_block_id)?;
-        let headers_conn = chainstate.reopen_db()?;
+        let headers_conn = chainstate.reopen_db_readonly()?;
         Ok(NakamotoTenureStream {
             block_stream,
             headers_conn,

@@ -127,7 +127,7 @@ impl UnconfirmedState {
     /// Make a read-only copy of this unconfirmed state.  The resulting unconfiremd state cannot
     /// be refreshed, but it will represent a snapshot of the existing unconfirmed state.
     pub fn make_readonly_owned(&self) -> Result<UnconfirmedState, Error> {
-        let marf = MarfedKV::open_unconfirmed(
+        let marf = MarfedKV::open_unconfirmed_readonly(
             &self.clarity_state_index_root,
             None,
             self.marf_opts.clone(),
@@ -166,7 +166,7 @@ impl UnconfirmedState {
         chainstate: &StacksChainState,
         tip: StacksBlockId,
     ) -> Result<UnconfirmedState, Error> {
-        let marf = MarfedKV::open_unconfirmed(
+        let marf = MarfedKV::open_unconfirmed_readonly(
             &chainstate.clarity_state_index_root,
             None,
             chainstate.marf_opts.clone(),

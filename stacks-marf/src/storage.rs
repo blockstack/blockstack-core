@@ -1598,7 +1598,9 @@ fn marf_sqlite_open<P: AsRef<Path>>(
 ) -> Result<Connection, Error> {
     let db = sqlite_open(db_path, open_flags, foreign_keys)?;
     sql_pragma(&db, "mmap_size", &SQLITE_MMAP_SIZE)?;
-    sql_pragma(&db, "page_size", &SQLITE_MARF_PAGE_SIZE)?;
+    if !open_flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        sql_pragma(&db, "page_size", &SQLITE_MARF_PAGE_SIZE)?;
+    }
     Ok(db)
 }
 
@@ -1774,6 +1776,12 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
     /// fidelity over how a transaction failure is classified in their own error
     /// type; MARF-internal callers convert with `?` as usual.
     pub fn sqlite_tx(&mut self) -> Result<Transaction<'_>, rusqlite::Error> {
+        if self.readonly() {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                Some("MARF storage opened read-only".to_string()),
+            ));
+        }
         tx_begin_immediate(&mut self.db)
     }
 
@@ -1926,6 +1934,13 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
         marf_opts: MARFOpenOpts,
     ) -> Result<TrieFileStorage<T>, Error> {
         TrieFileStorage::open_opts(db_path, false, true, marf_opts)
+    }
+
+    pub fn open_unconfirmed_readonly(
+        db_path: &str,
+        marf_opts: MARFOpenOpts,
+    ) -> Result<TrieFileStorage<T>, Error> {
+        TrieFileStorage::open_opts(db_path, true, true, marf_opts)
     }
 
     pub fn readonly(&self) -> bool {

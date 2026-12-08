@@ -16,18 +16,14 @@
 use std::mem;
 
 use clarity::util::hash::Sha512Trunc256Sum;
-use clarity::vm::database::sqlite::{
-    sqlite_get_contract_hash, sqlite_get_metadata, sqlite_get_metadata_manual,
-    sqlite_insert_metadata,
-};
+use clarity::vm::database::sqlite::{sqlite_get_contract_hash, sqlite_insert_metadata};
 use clarity::vm::database::{ClarityBackingStore, SpecialCaseHandler, SqliteConnection};
 use clarity::vm::errors::{RuntimeError, VmExecutionError, VmInternalError};
 use clarity::vm::types::QualifiedContractIdentifier;
-use rusqlite::{self, Connection};
+use rusqlite::Connection;
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::chainstate::{BlockHeaderHash, StacksBlockId, TrieHash};
-use stacks_common::types::sqlite::NO_PARAMS;
-use stacks_marf::marf::{MarfConnection, MarfTransaction, MARF};
+use stacks_marf::marf::{MarfConnection, MarfTransaction};
 use stacks_marf::{Error, MARFValue};
 
 use crate::clarity_vm::clarity::{
@@ -69,11 +65,7 @@ impl ClarityMarfStoreTransaction for EphemeralMarfStore<'_> {
     /// Returns Err(VmInternalError(..)) on sqlite failure
     fn commit_metadata_for_trie(&mut self, target: &StacksBlockId) -> Result<(), VmExecutionError> {
         if let Some(tip) = self.ephemeral_marf.get_open_chain_tip() {
-            self.teardown_views();
-            let res =
-                SqliteConnection::commit_metadata_to(self.ephemeral_marf.sqlite_tx(), tip, target);
-            self.setup_views();
-            res
+            SqliteConnection::commit_metadata_to(self.ephemeral_marf.sqlite_tx(), tip, target)
         } else {
             Ok(())
         }
@@ -86,10 +78,7 @@ impl ClarityMarfStoreTransaction for EphemeralMarfStore<'_> {
     /// Returns Ok(()) on success
     /// Returns Err(VmInternalError(..)) on sqlite failure
     fn drop_metadata_for_trie(&mut self, target: &StacksBlockId) -> Result<(), VmExecutionError> {
-        self.teardown_views();
-        let res = SqliteConnection::drop_metadata(self.ephemeral_marf.sqlite_tx(), target);
-        self.setup_views();
-        res
+        SqliteConnection::drop_metadata(self.ephemeral_marf.sqlite_tx(), target)
     }
 
     /// Seal the trie -- compute the root hash.
@@ -184,24 +173,6 @@ impl EphemeralTip {
 }
 
 impl<'a> EphemeralMarfStore<'a> {
-    /// Attach the sqlite DB of the given read-only MARF store to the ephemeral MARF, so that reads
-    /// on the ephemeral MARF for non-ephemeral data will automatically fall back to the read-only
-    /// MARF's database.
-    ///
-    /// Returns Ok(()) on success
-    /// Returns Err(..) on sqlite error
-    pub fn attach_read_only_marf(
-        ephemeral_marf: &MARF<StacksBlockId>,
-        read_only_marf: &ReadOnlyMarfStore<'a>,
-    ) -> Result<(), Error> {
-        let conn = ephemeral_marf.sqlite_conn();
-        conn.execute(
-            "ATTACH DATABASE ?1 AS read_only_marf",
-            rusqlite::params![read_only_marf.get_db_path()],
-        )?;
-        Ok(())
-    }
-
     /// Instantiate.
     /// The `base_tip` must be a valid tip in the given MARF.  New writes in the ephemeral MARF will
     /// descend from the block identified by `tip`.
@@ -217,19 +188,13 @@ impl<'a> EphemeralMarfStore<'a> {
             .get_open_chain_tip()
             .ok_or(Error::NotFoundError)?
             .clone();
-        let ephemeral_marf_store = Self {
+        Ok(Self {
             open_tip: EphemeralTip::Ram(ephemeral_tip),
             base_tip: read_only_marf.get_chain_tip().clone(),
             base_tip_height,
             ephemeral_marf: ephemeral_marf_tx,
             read_only_marf,
-        };
-
-        // setup views so that the ephemeral MARF's data and metadata tables show all MARF
-        // key/value data
-        ephemeral_marf_store.setup_views();
-
-        Ok(ephemeral_marf_store)
+        })
     }
 
     /// Test to see if a given tip is in the ephemeral MARF
@@ -239,55 +204,6 @@ impl<'a> EphemeralMarfStore<'a> {
             Err(Error::NotFoundError) => Ok(false),
             Err(e) => Err(VmInternalError::MarfFailure(e.to_string())),
         }
-    }
-
-    /// Create a temporary view for `data_table` and `metadata_table` that merges the ephemeral
-    /// MARF's data with the disk-backed MARF.  This must be done before reading anything out of
-    /// the side store, and must be undone before writing anything to the ephemeral MARF.
-    ///
-    /// This is infallible. Sqlite errors will panic. This is fine because all sqlite operations
-    /// are on the RAM-backed ephemeral MARF; if RAM exhaustion causes problems, then OOM failure
-    /// is not far behind.
-    fn setup_views(&self) {
-        let conn = self.ephemeral_marf.sqlite_conn();
-        conn.execute(
-            "ALTER TABLE data_table RENAME TO ephemeral_data_table",
-            NO_PARAMS,
-        )
-        .expect("FATAL: failed to rename data_table to ephemeral_data_table");
-        conn.execute(
-            "ALTER TABLE metadata_table RENAME TO ephemeral_metadata_table",
-            NO_PARAMS,
-        )
-        .expect("FATAL: failed to rename metadata_table to ephemeral_metadata_table");
-        conn.execute("CREATE TEMP VIEW data_table(key, value) AS SELECT * FROM main.ephemeral_data_table UNION SELECT * FROM read_only_marf.data_table", NO_PARAMS)
-            .expect("FATAL: failed to setup temp view data_table on ephemeral MARF DB");
-        conn.execute("CREATE TEMP VIEW metadata_table(key, blockhash, value) AS SELECT * FROM main.ephemeral_metadata_table UNION SELECT * FROM read_only_marf.metadata_table", NO_PARAMS)
-            .expect("FATAL: failed to setup temp view metadata_table on ephemeral MARF DB");
-    }
-
-    /// Delete temporary views `data_table` and `metadata_table`, and restore
-    /// `data_table` and `metadata_table` table names.  Do this prior to writing.
-    ///
-    /// This is infallible. Sqlite errors will panic. This is fine because all sqlite operations
-    /// are on the RAM-backed ephemeral MARF; if RAM exhaustion causes problems, then OOM failure
-    /// is not far behind.
-    fn teardown_views(&self) {
-        let conn = self.ephemeral_marf.sqlite_conn();
-        conn.execute("DROP VIEW data_table", NO_PARAMS)
-            .expect("FATAL: failed to drop data_table view");
-        conn.execute("DROP VIEW metadata_table", NO_PARAMS)
-            .expect("FATAL: failed to drop metadata_table view");
-        conn.execute(
-            "ALTER TABLE ephemeral_data_table RENAME TO data_table",
-            NO_PARAMS,
-        )
-        .expect("FATAL: failed to restore data_table");
-        conn.execute(
-            "ALTER TABLE ephemeral_metadata_table RENAME TO metadata_table",
-            NO_PARAMS,
-        )
-        .expect("FATAL: failed to restore metadata_table");
     }
 
     /// Test helper to commit ephemeral MARF block data using the open chain tip as the final
@@ -548,9 +464,7 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         )
     }
 
-    /// Get a sqlite connection to the MARF side-store.
-    /// Note that due to `setup_views()` and `teardown_views()`, the MARF DB will show key/value
-    /// pairs for both the ephemeral MARF and the disk-backed readonly MARF.
+    /// Get a sqlite connection to the ephemeral MARF's RAM-backed side-store.
     fn get_side_store(&mut self) -> &Connection {
         self.ephemeral_marf.sqlite_conn()
     }
@@ -560,10 +474,10 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
     /// Returns None otherwise.
     fn get_block_at_height(&mut self, height: u32) -> Option<StacksBlockId> {
         let block_id_opt = if let EphemeralTip::Ram(tip) = &self.open_tip {
-            // careful -- the ephemeral MARF's height 0 corresponds to the base tip height
+            // careful -- the ephemeral MARF's height 0 corresponds to `base_tip_height + 1`
             if height > self.base_tip_height {
                 self.ephemeral_marf
-                    .get_block_at_height(height - self.base_tip_height, tip)
+                    .get_block_at_height(height - self.base_tip_height - 1, tip)
                     .unwrap_or_else(|_| {
                         panic!(
                             "Unexpected MARF failure: failed to get block at height {} off of {}.",
@@ -673,9 +587,6 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         let mut keys = Vec::with_capacity(items.len());
         let mut values = Vec::with_capacity(items.len());
 
-        // we're only writing, so get rid of the temporary views and restore the data and metadata
-        // tables in the ephemeral MARF so this works.
-        self.teardown_views();
         for (key, value) in items.into_iter() {
             let marf_value = MARFValue::from_value(&value);
             SqliteConnection::put(
@@ -702,8 +613,6 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
                 )
             });
 
-        // restore unified data and metadata views
-        self.setup_views();
         Ok(())
     }
 
@@ -718,9 +627,7 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         sqlite_get_contract_hash(self, contract)
     }
 
-    /// Write contract metadata into the metadata table.
-    /// This method needs to tear down and restore the materialized view of the ephemeral marf's
-    /// metadata table in order to work correctly, since the ephemeral MARF will store the data.
+    /// Write contract metadata into the RAM-backed ephemeral metadata table.
     ///
     /// Returns Ok(()) on success
     /// Returns Err(..) on failure.
@@ -730,14 +637,11 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         key: &str,
         value: &str,
     ) -> Result<(), VmExecutionError> {
-        self.teardown_views();
-        let res = sqlite_insert_metadata(self, contract, key, value);
-        self.setup_views();
-        res
+        sqlite_insert_metadata(self, contract, key, value)
     }
 
-    /// Load up metadata from the metadata table (materialized view) in the ephemeral MARF
-    /// for a given contract and metadata key.
+    /// Load up metadata for a given contract and metadata key, checking the RAM-backed ephemeral
+    /// MARF first and falling back to the disk-backed read-only MARF.
     /// Returns Ok(Some(value)) if the metadata exists
     /// Returns Ok(None) if the metadata does not exist
     /// Returns Err(..) on failure
@@ -746,11 +650,26 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata(self, contract, key)
+        let (bhh, _) = self.get_contract_hash(contract)?;
+        let contract_str = contract.to_string();
+        if let Some(value) = SqliteConnection::get_metadata(
+            self.ephemeral_marf.sqlite_conn(),
+            &bhh,
+            &contract_str,
+            key,
+        )? {
+            return Ok(Some(value));
+        }
+        SqliteConnection::get_metadata(
+            self.read_only_marf.get_side_store(),
+            &bhh,
+            &contract_str,
+            key,
+        )
     }
 
-    /// Load up metadata at a specific block height from the metadata table (materialized view) in
-    /// the ephemeral MARF for a given contract and metadata key.
+    /// Load up metadata at a specific block height for a given contract and metadata key, checking
+    /// the RAM-backed ephemeral MARF first and falling back to the disk-backed read-only MARF.
     /// Returns Ok(Some(value)) if the metadata exists
     /// Returns Ok(None) if the metadata does not exist
     /// Returns Err(..) on failure
@@ -760,7 +679,28 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata_manual(self, at_height, contract, key)
+        let bhh = self.get_block_at_height(at_height).ok_or_else(|| {
+            warn!(
+                "Unknown block height when manually querying metadata";
+                "block_height" => at_height
+            );
+            RuntimeError::BadBlockHeight(at_height.to_string())
+        })?;
+        let contract_str = contract.to_string();
+        if let Some(value) = SqliteConnection::get_metadata(
+            self.ephemeral_marf.sqlite_conn(),
+            &bhh,
+            &contract_str,
+            key,
+        )? {
+            return Ok(Some(value));
+        }
+        SqliteConnection::get_metadata(
+            self.read_only_marf.get_side_store(),
+            &bhh,
+            &contract_str,
+            key,
+        )
     }
 }
 

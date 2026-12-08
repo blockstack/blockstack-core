@@ -2515,6 +2515,68 @@ impl Config {
 
         Some(fee_estimator)
     }
+
+    /// Open the configured cost estimator in read-only mode.
+    /// Returns `None` if no cost estimator is configured or its database has not been initialized yet.
+    pub fn make_cost_estimator_readonly(&self) -> Option<Box<dyn CostEstimator>> {
+        let mut estimates_path = self.get_estimates_path();
+        match self.estimation.cost_estimator.as_ref()? {
+            CostEstimatorName::NaivePessimistic => {
+                estimates_path.push("cost_estimator_pessimistic.sqlite");
+                match PessimisticEstimator::open_readonly(
+                    &estimates_path,
+                    self.estimation.log_error,
+                ) {
+                    Ok(est) => Some(Box::new(est)),
+                    Err(e) => {
+                        debug!("Read-only cost estimator unavailable: {e:?}");
+                        None
+                    }
+                }
+            }
+        }
+    }
+
+    /// Open the configured fee estimator in read-only mode.
+    /// Returns `None` if no fee estimator is configured or its database has not been initialized yet.
+    pub fn make_fee_estimator_readonly(&self) -> Option<Box<dyn FeeEstimator>> {
+        let metric = self.make_cost_metric()?;
+        let mut estimates_path = self.get_estimates_path();
+        match self.estimation.fee_estimator.as_ref()? {
+            FeeEstimatorName::ScalarFeeRate => {
+                estimates_path.push("fee_estimator_scalar_rate.sqlite");
+                match ScalarFeeRateEstimator::open_readonly(&estimates_path, metric) {
+                    Ok(est) => Some(Box::new(est)),
+                    Err(e) => {
+                        debug!("Read-only scalar fee estimator unavailable: {e:?}");
+                        None
+                    }
+                }
+            }
+            FeeEstimatorName::FuzzedWeightedMedianFeeRate => {
+                estimates_path.push("fee_fuzzed_weighted_median.sqlite");
+                let window_size = self
+                    .estimation
+                    .fee_rate_window_size
+                    .try_into()
+                    .expect("Configured fee rate window size out of bounds.");
+                match WeightedMedianFeeRateEstimator::open_readonly(
+                    &estimates_path,
+                    metric,
+                    window_size,
+                ) {
+                    Ok(underlying) => Some(Box::new(FeeRateFuzzer::new(
+                        underlying,
+                        self.estimation.fee_rate_fuzzer_fraction,
+                    ))),
+                    Err(e) => {
+                        debug!("Read-only weighted median fee estimator unavailable: {e:?}");
+                        None
+                    }
+                }
+            }
+        }
+    }
 }
 
 impl FeeEstimationConfig {

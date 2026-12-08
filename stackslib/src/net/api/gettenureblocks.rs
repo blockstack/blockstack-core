@@ -311,7 +311,7 @@ impl RPCTenureStream {
         tenure: RPCTenure,
         preamble: &HttpRequestPreamble,
     ) -> Result<Self, StacksHttpResponse> {
-        let headers_conn = chainstate.reopen_db().map_err(|e| {
+        let headers_conn = chainstate.reopen_db_readonly().map_err(|e| {
             let msg = format!("Failed to create tenure stream: {e:?}");
             error!("{msg}");
             StacksHttpResponse::new_error(preamble, &HttpServerError::new(msg))

@@ -79,7 +79,7 @@ impl StacksHeaderStream {
             num_headers_requested
         };
 
-        let db = chainstate.reopen_db()?;
+        let db = chainstate.reopen_db_readonly()?;
         let blocks_path = chainstate.blocks_path.clone();
 
         Ok(StacksHeaderStream {

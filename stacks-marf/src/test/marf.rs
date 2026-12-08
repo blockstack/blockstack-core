@@ -1958,6 +1958,103 @@ fn test_marf_read_only() {
 }
 
 #[test]
+fn test_marf_from_path_readonly_under_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing_path = dir.path().join("does-not-exist.sqlite");
+    assert_matches!(
+        MARF::<BlockHeaderHash>::from_path_readonly(
+            missing_path.to_str().unwrap(),
+            MARFOpenOpts::default(),
+        )
+        .err(),
+        Some(Error::NotFoundError)
+    );
+    assert!(
+        !missing_path.exists(),
+        "readonly open must not create missing MARF file"
+    );
+
+    let db_path = dir.path().join("marf.sqlite");
+    let db_path_str = db_path.to_str().unwrap();
+    let mut marf =
+        MARF::<BlockHeaderHash>::from_path(db_path_str, MARFOpenOpts::default()).unwrap();
+
+    let block_1 = BlockHeaderHash([0x11; 32]);
+    let mut tx = marf.begin_tx().unwrap();
+    tx.begin(&BlockHeaderHash::sentinel(), &block_1).unwrap();
+    tx.insert_batch(&["hello".to_string()], vec![MARFValue::from(42u32)])
+        .unwrap();
+    tx.commit().unwrap();
+
+    // Hold an active SQLite write lock (BEGIN IMMEDIATE) on the MARF database.
+    let write_tx = marf.storage_tx().unwrap();
+
+    // Opening and reading via `from_path_readonly` must succeed immediately without blocking
+    // on the active write lock.
+    let mut ro_marf =
+        MARF::<BlockHeaderHash>::from_path_readonly(db_path_str, MARFOpenOpts::default()).unwrap();
+    assert_eq!(
+        ro_marf.get(&block_1, "hello").unwrap(),
+        Some(MARFValue::from(42u32))
+    );
+    assert_matches!(ro_marf.begin_tx().err(), Some(Error::ReadOnlyError));
+
+    drop(write_tx);
+}
+
+#[test]
+fn test_marf_from_path_unconfirmed_readonly_under_write_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("marf.sqlite");
+    let db_path_str = db_path.to_str().unwrap();
+
+    let mut marf =
+        MARF::<BlockHeaderHash>::from_path(db_path_str, MARFOpenOpts::default()).unwrap();
+    let block_1 = BlockHeaderHash([0x21; 32]);
+    {
+        let mut tx = marf.begin_tx().unwrap();
+        tx.begin(&BlockHeaderHash::sentinel(), &block_1).unwrap();
+        tx.insert_batch(&["confirmed-k".to_string()], vec![MARFValue::from(7u32)])
+            .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let mut unconfirmed_marf =
+        MARF::<BlockHeaderHash>::from_path_unconfirmed(db_path_str, MARFOpenOpts::default())
+            .unwrap();
+    let unconfirmed_tip = {
+        let mut tx = unconfirmed_marf.begin_tx().unwrap();
+        let tip = tx.begin_unconfirmed(&block_1).unwrap();
+        tx.insert_batch(&["unconfirmed-k".to_string()], vec![MARFValue::from(99u32)])
+            .unwrap();
+        tx.commit().unwrap();
+        tip
+    };
+
+    // Hold an active SQLite write lock while opening and reading unconfirmed state read-only.
+    let write_tx = marf.storage_tx().unwrap();
+
+    let mut ro_unconfirmed = MARF::<BlockHeaderHash>::from_path_unconfirmed_readonly(
+        db_path_str,
+        MARFOpenOpts::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        ro_unconfirmed.get(&unconfirmed_tip, "confirmed-k").unwrap(),
+        Some(MARFValue::from(7u32))
+    );
+    assert_eq!(
+        ro_unconfirmed
+            .get(&unconfirmed_tip, "unconfirmed-k")
+            .unwrap(),
+        Some(MARFValue::from(99u32))
+    );
+    assert_matches!(ro_unconfirmed.begin_tx().err(), Some(Error::ReadOnlyError));
+
+    drop(write_tx);
+}
+
+#[test]
 fn test_marf_begin_from_sentinel_twice() {
     let marf_opts = MARFOpenOpts::default();
     let f = TrieFileStorage::new_memory(marf_opts).unwrap();

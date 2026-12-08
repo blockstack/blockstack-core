@@ -182,6 +182,19 @@ impl PessimisticEstimator {
         Ok(PessimisticEstimator { db, log_error })
     }
 
+    /// Open an existing pessimistic cost estimator database in read-only mode.
+    /// Does not create the database or acquire write locks.
+    pub fn open_readonly(
+        p: &Path,
+        log_error: bool,
+    ) -> Result<PessimisticEstimator, EstimatorError> {
+        let db = sqlite_open(p, OpenFlags::SQLITE_OPEN_READ_ONLY, false)?;
+        if !table_exists(&db, "pessimistic_estimator")? {
+            return Err(EstimatorError::NoEstimateAvailable);
+        }
+        Ok(PessimisticEstimator { db, log_error })
+    }
+
     /// Check if the SQL database was already created. Necessary to avoid races if
     ///  different threads open an estimator at the same time.
     fn db_already_instantiated(tx: &SqliteTransaction) -> Result<bool, SqliteError> {

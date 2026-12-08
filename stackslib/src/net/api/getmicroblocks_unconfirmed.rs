@@ -81,7 +81,7 @@ impl StacksUnconfirmedMicroblockStream {
             seq,
             finished: false,
             next_microblock: mblock_info,
-            chainstate_db: chainstate.reopen_db()?,
+            chainstate_db: chainstate.reopen_db_readonly()?,
         })
     }
 }
