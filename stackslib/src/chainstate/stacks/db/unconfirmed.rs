@@ -124,18 +124,10 @@ impl UnconfirmedState {
         })
     }
 
-    /// Make a read-only copy of this unconfirmed state.  The resulting unconfiremd state cannot
-    /// be refreshed, but it will represent a snapshot of the existing unconfirmed state.
-    pub fn make_readonly_owned(&self) -> Result<UnconfirmedState, Error> {
-        let marf = MarfedKV::open_unconfirmed_readonly(
-            &self.clarity_state_index_root,
-            None,
-            self.marf_opts.clone(),
-        )?;
-
+    fn clone_with_marf(&self, marf: MarfedKV) -> UnconfirmedState {
         let clarity_instance = ClarityInstance::new(self.mainnet, self.chain_id, marf);
 
-        Ok(UnconfirmedState {
+        UnconfirmedState {
             confirmed_chain_tip: self.confirmed_chain_tip.clone(),
             unconfirmed_chain_tip: self.unconfirmed_chain_tip.clone(),
             clarity_inst: clarity_instance,
@@ -158,7 +150,30 @@ impl UnconfirmedState {
 
             disable_cost_check: self.disable_cost_check,
             disable_bytes_check: self.disable_bytes_check,
-        })
+        }
+    }
+
+    /// Make a strictly read-only copy of this unconfirmed state. The resulting unconfirmed state
+    /// cannot be refreshed and opens the underlying MARF SQLite connection read-only.
+    pub fn make_readonly_owned(&self) -> Result<UnconfirmedState, Error> {
+        let marf = MarfedKV::open_unconfirmed_readonly(
+            &self.clarity_state_index_root,
+            None,
+            self.marf_opts.clone(),
+        )?;
+        Ok(self.clone_with_marf(marf))
+    }
+
+    /// Make an unrefreshable, write-capable copy of this unconfirmed state for speculative
+    /// execution (used by the Neon microblock miner, which opens an unconfirmed write transaction
+    /// and rolls it back without persisting or refreshing).
+    pub fn make_speculative_owned(&self) -> Result<UnconfirmedState, Error> {
+        let marf = MarfedKV::open_unconfirmed(
+            &self.clarity_state_index_root,
+            None,
+            self.marf_opts.clone(),
+        )?;
+        Ok(self.clone_with_marf(marf))
     }
 
     /// Make a new unconfirmed state, but don't do anything with it yet, and deny refreshes.
@@ -1407,5 +1422,52 @@ mod test {
 
         // all valid txs were processed
         assert_eq!(db_recv_balance.amount_unlocked(), recv_balance);
+    }
+
+    #[test]
+    fn test_unconfirmed_speculative_and_readonly_owned() {
+        use clarity::vm::database::NULL_BURN_STATE_DB;
+        use rusqlite::OpenFlags;
+        use stacks_common::util::db::{sqlite_open, tx_begin_immediate};
+
+        use crate::chainstate::stacks::db::testing::TestChainstateBuilder;
+        use crate::core::{FIRST_BURNCHAIN_CONSENSUS_HASH, FIRST_STACKS_BLOCK_HASH};
+
+        let mut chainstate = TestChainstateBuilder::new_testnet(function_name!()).build();
+        let genesis_tip = StacksBlockHeader::make_index_block_hash(
+            &FIRST_BURNCHAIN_CONSENSUS_HASH,
+            &FIRST_STACKS_BLOCK_HASH,
+        );
+
+        let base_unconfirmed = UnconfirmedState::new(&chainstate, genesis_tip).unwrap();
+
+        // `make_speculative_owned` produces an unrefreshable copy that can still open and
+        // roll back a speculative unconfirmed Clarity transaction (used by the Neon microblock miner).
+        let speculative = base_unconfirmed.make_speculative_owned().unwrap();
+        assert!(speculative.readonly);
+        chainstate.unconfirmed_state = Some(speculative);
+        {
+            let clarity_tx = chainstate
+                .begin_unconfirmed(&NULL_BURN_STATE_DB)
+                .expect("speculative owned unconfirmed state must support begin_unconfirmed");
+            clarity_tx.rollback_block();
+        }
+        chainstate.unconfirmed_state = None;
+
+        // `make_readonly_owned` opens the unconfirmed MARF strictly read-only, succeeding even
+        // while another connection holds an active SQLite write lock.
+        let mut lock_conn = sqlite_open(
+            &chainstate.clarity_state_index_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+            false,
+        )
+        .unwrap();
+        let write_tx = tx_begin_immediate(&mut lock_conn).unwrap();
+
+        let mut ro_owned = base_unconfirmed.make_readonly_owned().unwrap();
+        assert!(ro_owned.readonly);
+        assert!(ro_owned.get_unconfirmed_state_if_exists().is_ok());
+
+        drop(write_tx);
     }
 }
