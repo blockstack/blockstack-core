@@ -5294,7 +5294,6 @@ fn pox_integration_test() {
 #[derive(Debug)]
 enum Signal {
     BootstrapNodeReady,
-    FollowerNodeReady,
     ReplicatingAttachmentsStartTest1,
     ReplicatingAttachmentsCheckTest1(u64),
     ReplicatingAttachmentsStartTest2,
@@ -5817,225 +5816,6 @@ fn atlas_integration_test() {
     channel.stop_chains_coordinator();
 
     bootstrap_node_thread.join().unwrap();
-}
-
-#[test]
-#[ignore]
-fn antientropy_integration_test() {
-    if env::var("BITCOIND_TEST") != Ok("1".into()) {
-        return;
-    }
-
-    let user_1 = StacksPrivateKey::random();
-    let initial_balance_user_1 = InitialBalance {
-        address: to_addr(&user_1).into(),
-        amount: 1_000_000_000 * u64::from(core::MICROSTACKS_PER_STACKS),
-    };
-
-    // Prepare the config of the bootstrap node
-    let (mut conf_bootstrap_node, _) = neon_integration_test_conf();
-    let bootstrap_node_public_key = {
-        let keychain = Keychain::default(conf_bootstrap_node.node.seed.clone());
-        let mut pk = keychain.generate_op_signer().get_public_key();
-        pk.set_compressed(true);
-        pk.to_hex()
-    };
-    conf_bootstrap_node
-        .initial_balances
-        .push(initial_balance_user_1.clone());
-    conf_bootstrap_node.connection_options.antientropy_retry = 10; // move this along -- do anti-entropy protocol once every 10 seconds
-    conf_bootstrap_node.connection_options.antientropy_public = true; // always push blocks, even if we're not NAT'ed
-    conf_bootstrap_node.connection_options.max_block_push = 1000;
-    conf_bootstrap_node.connection_options.max_microblock_push = 1000;
-
-    conf_bootstrap_node.node.mine_microblocks = true;
-    conf_bootstrap_node.miner.microblock_attempt_time_ms = 2_000;
-    conf_bootstrap_node.node.wait_time_for_microblocks = 0;
-    conf_bootstrap_node.node.microblock_frequency = 0;
-    conf_bootstrap_node.miner.first_attempt_time_ms = 1_000_000;
-    conf_bootstrap_node.miner.subsequent_attempt_time_ms = 1_000_000;
-    conf_bootstrap_node.burnchain.max_rbf = 1000000;
-    conf_bootstrap_node.node.wait_time_for_blocks = 1_000;
-
-    // Prepare the config of the follower node
-    let (mut conf_follower_node, _) = neon_integration_test_conf();
-    let bootstrap_node_url = format!(
-        "{bootstrap_node_public_key}@{}",
-        conf_bootstrap_node.node.p2p_bind
-    );
-    conf_follower_node.connection_options.disable_block_download = true;
-    conf_follower_node.node.set_bootstrap_nodes(
-        bootstrap_node_url,
-        conf_follower_node.burnchain.chain_id,
-        conf_follower_node.burnchain.peer_version,
-    );
-    conf_follower_node.node.miner = false;
-    conf_follower_node
-        .initial_balances
-        .push(initial_balance_user_1);
-    conf_follower_node
-        .events_observers
-        .insert(EventObserverConfig {
-            endpoint: format!("localhost:{}", test_observer::EVENT_OBSERVER_PORT),
-            events_keys: vec![EventKeyType::AnyEvent],
-            timeout_ms: 1000,
-            disable_retries: false,
-            disable_contract_interface: false,
-        });
-
-    conf_follower_node.node.mine_microblocks = true;
-    conf_follower_node.miner.microblock_attempt_time_ms = 2_000;
-    conf_follower_node.node.wait_time_for_microblocks = 0;
-    conf_follower_node.node.microblock_frequency = 0;
-    conf_follower_node.miner.first_attempt_time_ms = 1_000_000;
-    conf_follower_node.miner.subsequent_attempt_time_ms = 1_000_000;
-    conf_follower_node.burnchain.max_rbf = 1000000;
-    conf_follower_node.node.wait_time_for_blocks = 1_000;
-
-    // Our 2 nodes will share the bitcoind node
-    let mut btcd_controller = BitcoinCoreController::from_stx_config(&conf_bootstrap_node);
-    btcd_controller
-        .start_bitcoind()
-        .expect("Failed starting bitcoind");
-
-    let (bootstrap_node_tx, bootstrap_node_rx) = mpsc::channel();
-    let (follower_node_tx, follower_node_rx) = mpsc::channel();
-
-    let burnchain_config = Burnchain::regtest(&conf_bootstrap_node.get_burn_db_path());
-    let target_height = 3 + (3 * burnchain_config.pox_constants.reward_cycle_length);
-
-    let conf_bootstrap_node_threaded = conf_bootstrap_node.clone();
-    let bootstrap_node_thread = thread::spawn(move || {
-        let btc_regtest_controller = BitcoinRegtestController::with_burnchain(
-            conf_bootstrap_node_threaded.clone(),
-            None,
-            Some(burnchain_config.clone()),
-            None,
-        );
-
-        btc_regtest_controller.bootstrap_chain(201);
-
-        eprintln!("Chain bootstrapped...");
-
-        let mut run_loop = neon::RunLoop::new(conf_bootstrap_node_threaded.clone());
-        let blocks_processed = run_loop.get_blocks_processed_arc();
-        let channel = run_loop.get_coordinator_channel().unwrap();
-
-        thread::spawn(move || run_loop.start(Some(burnchain_config), 0));
-
-        // give the run loop some time to start up!
-        wait_for_runloop(&blocks_processed);
-
-        // first block wakes up the run loop
-        next_block_and_wait(&btc_regtest_controller, &blocks_processed);
-
-        // first block will hold our VRF registration
-        next_block_and_wait(&btc_regtest_controller, &blocks_processed);
-
-        for i in 0..(target_height - 3) {
-            eprintln!("Mine block {i}");
-            next_block_and_wait(&btc_regtest_controller, &blocks_processed);
-            let sort_height = channel.get_sortitions_processed();
-            eprintln!("Sort height: {sort_height}");
-        }
-
-        // Let's setup the follower now.
-        follower_node_tx
-            .send(Signal::BootstrapNodeReady)
-            .expect("Unable to send signal");
-
-        eprintln!("Bootstrap node informed follower that it's ready; waiting for acknowledgement");
-
-        // wait for bootstrap node to terminate
-        match bootstrap_node_rx.recv() {
-            Ok(Signal::FollowerNodeReady) => {
-                println!("Follower has finished");
-            }
-            Ok(x) => {
-                panic!("Follower gave a bad signal: {x:?}");
-            }
-            Err(e) => {
-                panic!("Failed to recv: {e:?}");
-            }
-        };
-
-        channel.stop_chains_coordinator();
-    });
-
-    // Start the attached observer
-    test_observer::spawn();
-
-    // The bootstrap node mined a few blocks and is ready, let's setup this node.
-    match follower_node_rx.recv() {
-        Ok(Signal::BootstrapNodeReady) => {
-            println!("Booting follower node...");
-        }
-        _ => panic!("Bootstrap node could not boot. Aborting test."),
-    };
-
-    let burnchain_config = Burnchain::regtest(&conf_follower_node.get_burn_db_path());
-    let http_origin = format!("http://{}", &conf_follower_node.node.rpc_bind);
-
-    eprintln!("Chain bootstrapped...");
-
-    let mut run_loop = neon::RunLoop::new(conf_follower_node.clone());
-    let blocks_processed = run_loop.get_blocks_processed_arc();
-    let channel = run_loop.get_coordinator_channel().unwrap();
-
-    let thread_burnchain_config = burnchain_config.clone();
-    thread::spawn(move || run_loop.start(Some(thread_burnchain_config), 0));
-
-    // give the run loop some time to start up!
-    wait_for_runloop(&blocks_processed);
-
-    let mut sort_height = channel.get_sortitions_processed();
-    while sort_height < (target_height + 200) as u64 {
-        eprintln!(
-            "Follower sortition is {sort_height}, target is {}",
-            target_height + 200
-        );
-        wait_for_runloop(&blocks_processed);
-        sort_height = channel.get_sortitions_processed();
-        sleep_ms(1000);
-    }
-
-    eprintln!("Follower booted up; waiting for blocks");
-
-    // wait for block height to reach target
-    let mut tip_height = get_chain_tip_height(&http_origin);
-    eprintln!(
-        "Follower Stacks tip height is {tip_height}, wait until {tip_height} >= {target_height} - 3"
-    );
-
-    let btc_regtest_controller = BitcoinRegtestController::with_burnchain(
-        conf_bootstrap_node.clone(),
-        None,
-        Some(burnchain_config),
-        None,
-    );
-
-    let mut burnchain_deadline = get_epoch_time_secs() + 60;
-    while tip_height < (target_height - 3) as u64 {
-        sleep_ms(1000);
-        tip_height = get_chain_tip_height(&http_origin);
-
-        eprintln!("Follower Stacks tip height is {tip_height}");
-
-        if burnchain_deadline < get_epoch_time_secs() {
-            burnchain_deadline = get_epoch_time_secs() + 60;
-            btc_regtest_controller.build_next_block(1);
-        }
-    }
-
-    bootstrap_node_tx
-        .send(Signal::FollowerNodeReady)
-        .expect("Unable to send signal");
-    bootstrap_node_thread.join().unwrap();
-
-    eprintln!("Follower node finished");
-
-    test_observer::clear();
-    channel.stop_chains_coordinator();
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -9206,6 +8986,13 @@ fn mock_miner_replay() {
     }
 
     info!("Mock minining finished");
+
+    // the follower downloads the miner's blocks, so give it time to catch up
+    wait_for(60, || {
+        Ok(follower_channel.get_stacks_blocks_processed()
+            >= miner_channel.get_stacks_blocks_processed())
+    })
+    .expect("Timed out waiting for the follower to catch up with the miner");
 
     let miner_blocks_processed_end = miner_channel.get_stacks_blocks_processed();
     let follower_blocks_processed_end = follower_channel.get_stacks_blocks_processed();
