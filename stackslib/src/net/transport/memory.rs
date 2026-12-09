@@ -36,8 +36,8 @@ use crate::net::Error as net_error;
 
 /// The first port handed out to a peer that binds port 0.
 const FIRST_LISTEN_PORT: u16 = 10_000;
-/// The first port used for the dialing side of a connection.  Kept apart from the listening
-/// ports, so the two never get confused.
+/// The first port used for the dialing side of a connection.  Dialing ports never match a port
+/// that a peer listens on, so a connection never looks like it comes from a listening peer.
 const FIRST_EPHEMERAL_PORT: u16 = 50_000;
 
 /// The state of the link between two peers.
@@ -76,6 +76,23 @@ struct NetworkInner {
     pipes: Vec<Weak<Mutex<Pipe>>>,
     next_listen_port: u16,
     next_ephemeral_port: u16,
+}
+
+impl NetworkInner {
+    /// Pick the port for the dialing side of a new connection, skipping the ports that peers
+    /// listen on.  Returns `None` if there is none left.
+    fn next_ephemeral_port(&mut self) -> Option<u16> {
+        let mut candidate = cmp::max(self.next_ephemeral_port, FIRST_EPHEMERAL_PORT);
+        for _ in FIRST_EPHEMERAL_PORT..=u16::MAX {
+            let next = candidate.checked_add(1).unwrap_or(FIRST_EPHEMERAL_PORT);
+            if !self.listeners.contains_key(&candidate) {
+                self.next_ephemeral_port = next;
+                return Some(candidate);
+            }
+            candidate = next;
+        }
+        None
+    }
 }
 
 impl MemoryNetwork {
@@ -189,8 +206,7 @@ impl MemoryNetwork {
                 return None;
             }
 
-            let ephemeral_port = cmp::max(inner.next_ephemeral_port, FIRST_EPHEMERAL_PORT);
-            inner.next_ephemeral_port = ephemeral_port.checked_add(1).unwrap_or(0);
+            let ephemeral_port = inner.next_ephemeral_port()?;
             let remote_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), ephemeral_port);
 
             let pipe = Arc::new(Mutex::new(Pipe {
@@ -257,6 +273,26 @@ struct EndpointState {
     readiness: Option<mio::SetReadiness>,
     incoming: Vec<Incoming>,
     ready: HashSet<usize>,
+}
+
+impl Drop for Endpoint {
+    /// Refuse the connections that were never accepted, so their dialers see them close.
+    fn drop(&mut self) {
+        let incoming = match self.state.get_mut() {
+            Ok(state) => std::mem::take(&mut state.incoming),
+            Err(_) => return,
+        };
+        for Incoming { pipe, .. } in incoming {
+            let dialer = {
+                let mut pipe = pipe.lock().expect("BUG: pipe lock poisoned");
+                pipe.ends[1].closed = true;
+                pipe.ends[0].owner.clone()
+            };
+            if let Some((endpoint, id)) = dialer {
+                Endpoint::notify(&endpoint, id);
+            }
+        }
+    }
 }
 
 impl Endpoint {
@@ -758,5 +794,46 @@ mod test {
         assert_eq!(receiver.read(&mut buf).unwrap(), 0);
         poll(&mut poller_a, &mut a);
         assert_eq!(poller_a.num_events(), 1);
+    }
+
+    #[test]
+    fn test_dialing_ports_skip_listening_ports() {
+        let net = MemoryNetwork::new();
+        let (mut poller_a, mut a) = bound_transport(&net, 1000);
+        let (mut poller_b, mut b) = bound_transport(&net, FIRST_EPHEMERAL_PORT);
+        let (_poller_c, _c) = bound_transport(&net, FIRST_EPHEMERAL_PORT + 1);
+
+        // the connection doesn't look like it comes from b itself, or from c
+        let addr_b = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), FIRST_EPHEMERAL_PORT);
+        a.connect(&mut poller_a, &addr_b).unwrap();
+        let inbound = poll(&mut poller_b, &mut b).accepted[0];
+        assert_eq!(
+            b.peer_addr(inbound).unwrap().port(),
+            FIRST_EPHEMERAL_PORT + 2
+        );
+    }
+
+    #[test]
+    fn test_listener_dropped_before_accept() {
+        let net = MemoryNetwork::new();
+        let (mut poller_a, mut a) = bound_transport(&net, 1000);
+        let (poller_b, b) = bound_transport(&net, 2000);
+        let outbound = a
+            .connect(&mut poller_a, &"127.0.0.1:2000".parse().unwrap())
+            .unwrap();
+        assert_eq!(poll(&mut poller_a, &mut a).ready, vec![outbound]);
+
+        // b goes away without accepting the connection, so a sees it close
+        drop(b);
+        drop(poller_b);
+        assert_eq!(poll(&mut poller_a, &mut a).ready, vec![outbound]);
+        let mut stream = a.take_stream(outbound).unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(stream.read(&mut buf).unwrap(), 0);
+        assert_eq!(
+            stream.write(b"hi").unwrap_err().kind(),
+            io::ErrorKind::BrokenPipe
+        );
+        a.restore_stream(stream);
     }
 }
