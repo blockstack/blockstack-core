@@ -1,0 +1,1 @@
+Upgraded the `serde_json` crate from 1.0.154 to 1.0.157, which includes the upstream fixes for RUSTSEC-2026-0649 and RUSTSEC-2026-0650. No behavior change is expected.
