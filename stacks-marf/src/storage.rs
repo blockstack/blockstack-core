@@ -1844,6 +1844,12 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
 
         if readonly {
             trie_sql::ensure_no_migration_necessary::<T>(&mut db)?;
+            if trie_sql::detect_partial_migration(&db)? {
+                return Err(Error::CorruptionError(
+                    "PARTIAL MIGRATION DETECTED! This is an irrecoverable error. You will need to restart your node from genesis."
+                        .to_string(),
+                ));
+            }
         } else {
             let prev_schema_version = trie_sql::migrate_tables_if_needed::<T>(&mut db)?;
             // Only the schema-2 migration moved trie blobs to external storage.
@@ -3088,22 +3094,26 @@ impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
         }
 
         // storage points to committed state
-        if let Some(blobs) = self.blobs.as_mut() {
+        let block_id = self.data.cur_block_id.ok_or_else(|| {
+            error!("Failed to get cur block as hash reader");
+            Error::NotFoundError
+        })?;
+        if self.unconfirmed_block_id == Some(block_id) {
+            // persisted unconfirmed tries store their data in SQLite even when external blobs are enabled
+            let mut cursor = TrieSqlCursor {
+                db: &self.db,
+                block_id,
+            };
+            TrieStorageConnection::<T>::inner_write_children_hashes(&mut cursor, &mut map, node, w)
+        } else if let Some(blobs) = self.blobs.as_mut() {
             // tries stored on file
-            let block_id = self.data.cur_block_id.ok_or_else(|| {
-                error!("Failed to get cur block as hash reader");
-                Error::NotFoundError
-            })?;
             let mut cursor = TrieFileNodeHashReader::new(&self.db, blobs, block_id);
             TrieStorageConnection::<T>::inner_write_children_hashes(&mut cursor, &mut map, node, w)
         } else {
             // tries stored in DB
             let mut cursor = TrieSqlCursor {
                 db: &self.db,
-                block_id: self.data.cur_block_id.ok_or_else(|| {
-                    error!("Failed to get cur block as hash reader");
-                    Error::NotFoundError
-                })?,
+                block_id,
             };
             TrieStorageConnection::<T>::inner_write_children_hashes(&mut cursor, &mut map, node, w)
         }

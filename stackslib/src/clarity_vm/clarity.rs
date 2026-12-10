@@ -2984,7 +2984,7 @@ mod tests {
             conn.get_contract_hash(&contract_identifier).unwrap_err(),
             RuntimeCheckErrorKind::NoSuchContract(contract_identifier.to_string()).into()
         );
-        let sql = conn.get_side_store();
+        let sql = conn.sqlite_conn();
         // sqlite only have entries
         assert_eq!(
             0,
@@ -3132,7 +3132,7 @@ mod tests {
             RuntimeCheckErrorKind::NoSuchContract(contract_identifier.to_string()).into()
         );
 
-        let sql = conn.get_side_store();
+        let sql = conn.sqlite_conn();
         // sqlite only have any metadata entries from the genesis block
         assert_eq!(
             genesis_metadata_entries,

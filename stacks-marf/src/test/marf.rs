@@ -2012,70 +2012,135 @@ fn test_marf_from_path_readonly_under_write_lock() {
 
 #[test]
 fn test_marf_from_path_unconfirmed_readonly_under_write_lock() {
+    for external_blobs in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let db_path = dir.path().join("marf.sqlite");
+        let db_path_str = db_path.to_str().unwrap();
+
+        let make_opts = || {
+            let mut opts = MARFOpenOpts::default();
+            opts.external_blobs = external_blobs;
+            opts
+        };
+
+        let mut marf = MARF::<BlockHeaderHash>::from_path(db_path_str, make_opts()).unwrap();
+        let block_1 = BlockHeaderHash([0x21; 32]);
+        {
+            let mut tx = marf.begin_tx().unwrap();
+            tx.begin(&BlockHeaderHash::sentinel(), &block_1).unwrap();
+            tx.insert_batch(&["confirmed-k".to_string()], vec![MARFValue::from(7u32)])
+                .unwrap();
+            tx.commit().unwrap();
+        }
+
+        let mut unconfirmed_marf =
+            MARF::<BlockHeaderHash>::from_path_unconfirmed(db_path_str, make_opts()).unwrap();
+        let unconfirmed_tip = {
+            let mut tx = unconfirmed_marf.begin_tx().unwrap();
+            let tip = tx.begin_unconfirmed(&block_1).unwrap();
+            tx.insert_batch(&["unconfirmed-k".to_string()], vec![MARFValue::from(99u32)])
+                .unwrap();
+            tx.commit().unwrap();
+            tip
+        };
+
+        // Hold an active SQLite write lock while opening and reading unconfirmed state read-only.
+        let write_tx = marf.storage_tx().unwrap();
+
+        let mut ro_unconfirmed =
+            MARF::<BlockHeaderHash>::from_path_unconfirmed_readonly(db_path_str, make_opts())
+                .unwrap();
+        assert_eq!(
+            ro_unconfirmed.get(&unconfirmed_tip, "confirmed-k").unwrap(),
+            Some(MARFValue::from(7u32))
+        );
+        assert_eq!(
+            ro_unconfirmed
+                .get(&unconfirmed_tip, "unconfirmed-k")
+                .unwrap(),
+            Some(MARFValue::from(99u32))
+        );
+
+        let mut root_to_block = ro_unconfirmed
+            .borrow_storage_backend()
+            .read_root_to_block_table()
+            .unwrap();
+        let unconfirmed_root = ro_unconfirmed.get_root_hash_at(&unconfirmed_tip).unwrap();
+        root_to_block.insert(unconfirmed_root, unconfirmed_tip.clone());
+
+        let (val, proof) = ro_unconfirmed
+            .get_with_proof(&unconfirmed_tip, "unconfirmed-k")
+            .unwrap()
+            .unwrap();
+        assert_eq!(val, MARFValue::from(99u32));
+        assert!(proof.verify(
+            &TrieHash::from_key("unconfirmed-k"),
+            &val,
+            &unconfirmed_root,
+            &root_to_block,
+        ));
+
+        let (confirmed_val, confirmed_proof) = ro_unconfirmed
+            .get_with_proof(&unconfirmed_tip, "confirmed-k")
+            .unwrap()
+            .unwrap();
+        assert_eq!(confirmed_val, MARFValue::from(7u32));
+        assert!(confirmed_proof.verify(
+            &TrieHash::from_key("confirmed-k"),
+            &confirmed_val,
+            &unconfirmed_root,
+            &root_to_block,
+        ));
+
+        assert_matches!(ro_unconfirmed.begin_tx().err(), Some(Error::ReadOnlyError));
+
+        drop(write_tx);
+    }
+}
+
+#[test]
+fn test_marf_from_path_readonly_rejects_partial_migration() {
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("marf.sqlite");
     let db_path_str = db_path.to_str().unwrap();
 
-    let mut marf =
-        MARF::<BlockHeaderHash>::from_path(db_path_str, MARFOpenOpts::default()).unwrap();
-    let block_1 = BlockHeaderHash([0x21; 32]);
+    let mut opts = MARFOpenOpts::default();
+    opts.external_blobs = true;
+    let mut marf = MARF::<BlockHeaderHash>::from_path(db_path_str, opts).unwrap();
+
+    let block_1 = BlockHeaderHash([0x31; 32]);
+    let block_2 = BlockHeaderHash([0x32; 32]);
     {
         let mut tx = marf.begin_tx().unwrap();
         tx.begin(&BlockHeaderHash::sentinel(), &block_1).unwrap();
-        tx.insert_batch(&["confirmed-k".to_string()], vec![MARFValue::from(7u32)])
+        tx.insert_batch(&["k1".to_string()], vec![MARFValue::from(1u32)])
+            .unwrap();
+        tx.commit().unwrap();
+    }
+    {
+        let mut tx = marf.begin_tx().unwrap();
+        tx.begin(&block_1, &block_2).unwrap();
+        tx.insert_batch(&["k2".to_string()], vec![MARFValue::from(2u32)])
             .unwrap();
         tx.commit().unwrap();
     }
 
-    let mut unconfirmed_marf =
-        MARF::<BlockHeaderHash>::from_path_unconfirmed(db_path_str, MARFOpenOpts::default())
-            .unwrap();
-    let unconfirmed_tip = {
-        let mut tx = unconfirmed_marf.begin_tx().unwrap();
-        let tip = tx.begin_unconfirmed(&block_1).unwrap();
-        tx.insert_batch(&["unconfirmed-k".to_string()], vec![MARFValue::from(99u32)])
-            .unwrap();
-        tx.commit().unwrap();
-        tip
-    };
-
-    // Hold an active SQLite write lock while opening and reading unconfirmed state read-only.
-    let write_tx = marf.storage_tx().unwrap();
-
-    let mut ro_unconfirmed = MARF::<BlockHeaderHash>::from_path_unconfirmed_readonly(
-        db_path_str,
-        MARFOpenOpts::default(),
-    )
-    .unwrap();
-    assert_eq!(
-        ro_unconfirmed.get(&unconfirmed_tip, "confirmed-k").unwrap(),
-        Some(MARFValue::from(7u32))
-    );
-    assert_eq!(
-        ro_unconfirmed
-            .get(&unconfirmed_tip, "unconfirmed-k")
-            .unwrap(),
-        Some(MARFValue::from(99u32))
-    );
-    let (val, proof) = ro_unconfirmed
-        .get_with_proof(&unconfirmed_tip, "unconfirmed-k")
-        .unwrap()
+    // Simulate a partially-migrated DB: migrated_version lags schema_version and marf_data has
+    // a mixture of internal (offset/length = 0) and external (offset/length != 0) rows.
+    marf.sqlite_conn()
+        .execute_batch(
+            "UPDATE migrated_version SET version = 1;
+             UPDATE marf_data SET external_offset = 0, external_length = 0 WHERE block_id = (SELECT MIN(block_id) FROM marf_data WHERE unconfirmed = 0);",
+        )
         .unwrap();
-    assert_eq!(val, MARFValue::from(99u32));
-    let mut root_to_block = HashMap::new();
-    root_to_block.insert(
-        ro_unconfirmed.get_root_hash_at(&block_1).unwrap(),
-        block_1.clone(),
-    );
-    assert!(proof.verify(
-        &TrieHash::from_key("unconfirmed-k"),
-        &val,
-        &ro_unconfirmed.get_root_hash_at(&unconfirmed_tip).unwrap(),
-        &root_to_block,
-    ));
-    assert_matches!(ro_unconfirmed.begin_tx().err(), Some(Error::ReadOnlyError));
+    drop(marf);
 
-    drop(write_tx);
+    let mut ro_opts = MARFOpenOpts::default();
+    ro_opts.external_blobs = true;
+    assert_matches!(
+        MARF::<BlockHeaderHash>::from_path_readonly(db_path_str, ro_opts).err(),
+        Some(Error::CorruptionError(_))
+    );
 }
 
 #[test]

@@ -577,13 +577,13 @@ impl ReadOnlyMarfStore<'_> {
     pub fn check_ancestor_block_hash(&mut self, bhh: &StacksBlockId) -> Result<(), Error> {
         self.marf.check_ancestor_block_hash(bhh)
     }
+
+    pub(crate) fn sqlite_conn(&self) -> &Connection {
+        self.marf.sqlite_conn()
+    }
 }
 
 impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
-    fn get_side_store(&mut self) -> &Connection {
-        self.marf.sqlite_conn()
-    }
-
     fn get_cc_special_cases_handler(
         &self,
         contract: &QualifiedContractIdentifier,
@@ -694,13 +694,14 @@ impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
             .map_err(|_| VmInternalError::Expect("ERROR: Unexpected MARF Failure on GET".into()))?
             .map(|(marf_value, proof)| {
                 let side_key = marf_value.to_hex();
-                let data =
-                    SqliteConnection::get(self.get_side_store(), &side_key)?.ok_or_else(|| {
+                let data = SqliteConnection::get(self.marf.sqlite_conn(), &side_key)?.ok_or_else(
+                    || {
                         VmInternalError::Expect(format!(
                             "ERROR: MARF contained value_hash not found in side storage: {}",
                             side_key
                         ))
-                    })?;
+                    },
+                )?;
                 Ok((data, proof.serialize_to_vec()))
             })
             .transpose()
@@ -719,13 +720,14 @@ impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
             .map_err(|_| VmInternalError::Expect("ERROR: Unexpected MARF Failure on GET".into()))?
             .map(|(marf_value, proof)| {
                 let side_key = marf_value.to_hex();
-                let data =
-                    SqliteConnection::get(self.get_side_store(), &side_key)?.ok_or_else(|| {
+                let data = SqliteConnection::get(self.marf.sqlite_conn(), &side_key)?.ok_or_else(
+                    || {
                         VmInternalError::Expect(format!(
                             "ERROR: MARF contained value_hash not found in side storage: {}",
                             side_key
                         ))
-                    })?;
+                    },
+                )?;
                 Ok((data, proof.serialize_to_vec()))
             })
             .transpose()
@@ -756,7 +758,7 @@ impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
             .map_err(|_| VmInternalError::Expect("ERROR: Unexpected MARF Failure on GET".into()))?
             .map(|marf_value| {
                 let side_key = marf_value.to_hex();
-                SqliteConnection::get(self.get_side_store(), &side_key)?.ok_or_else(|| {
+                SqliteConnection::get(self.marf.sqlite_conn(), &side_key)?.ok_or_else(|| {
                     VmInternalError::Expect(format!(
                         "ERROR: MARF contained value_hash not found in side storage: {}",
                         side_key
@@ -786,7 +788,7 @@ impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
             .map(|marf_value| {
                 let side_key = marf_value.to_hex();
                 trace!("MarfedKV get side-key for {:?}: {:?}", hash, &side_key);
-                SqliteConnection::get(self.get_side_store(), &side_key)?.ok_or_else(|| {
+                SqliteConnection::get(self.marf.sqlite_conn(), &side_key)?.ok_or_else(|| {
                     VmInternalError::Expect(format!(
                         "ERROR: MARF contained value_hash not found in side storage: {}",
                         side_key
@@ -824,7 +826,7 @@ impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata(self, contract, key)
+        sqlite_get_metadata(self, |s| s.marf.sqlite_conn(), contract, key)
     }
 
     fn get_metadata_manual(
@@ -833,11 +835,16 @@ impl ClarityBackingStore for ReadOnlyMarfStore<'_> {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata_manual(self, at_height, contract, key)
+        sqlite_get_metadata_manual(self, |s| s.marf.sqlite_conn(), at_height, contract, key)
     }
 }
 
 impl PersistentWritableMarfStore<'_> {
+    #[cfg(test)]
+    pub(crate) fn sqlite_conn(&mut self) -> &Connection {
+        self.marf.sqlite_tx()
+    }
+
     #[cfg(test)]
     fn do_test_commit(self) {
         let bhh = self.chain_tip.clone();
@@ -994,10 +1001,6 @@ impl ClarityBackingStore for PersistentWritableMarfStore<'_> {
             .transpose()
     }
 
-    fn get_side_store(&mut self) -> &Connection {
-        self.marf.sqlite_tx()
-    }
-
     fn get_block_at_height(&mut self, height: u32) -> Option<StacksBlockId> {
         self.marf
             .get_block_at_height(height, &self.chain_tip)
@@ -1084,7 +1087,7 @@ impl ClarityBackingStore for PersistentWritableMarfStore<'_> {
         key: &str,
         value: &str,
     ) -> Result<(), VmExecutionError> {
-        sqlite_insert_metadata(self, contract, key, value)
+        sqlite_insert_metadata(self, |s| s.marf.sqlite_tx(), contract, key, value)
     }
 
     fn get_metadata(
@@ -1092,7 +1095,7 @@ impl ClarityBackingStore for PersistentWritableMarfStore<'_> {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata(self, contract, key)
+        sqlite_get_metadata(self, |s| s.marf.sqlite_tx(), contract, key)
     }
 
     fn get_metadata_manual(
@@ -1101,7 +1104,7 @@ impl ClarityBackingStore for PersistentWritableMarfStore<'_> {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata_manual(self, at_height, contract, key)
+        sqlite_get_metadata_manual(self, |s| s.marf.sqlite_tx(), at_height, contract, key)
     }
 }
 
@@ -1252,10 +1255,6 @@ impl<'a> ClarityBackingStore for Box<dyn WritableMarfStore + 'a> {
 
     fn get_open_chain_tip(&mut self) -> StacksBlockId {
         ClarityBackingStore::get_open_chain_tip(self.deref_mut())
-    }
-
-    fn get_side_store(&mut self) -> &Connection {
-        ClarityBackingStore::get_side_store(self.deref_mut())
     }
 
     fn get_cc_special_cases_handler(

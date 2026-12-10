@@ -883,9 +883,20 @@ fn test_ephemeral_marf_no_write_lock_and_metadata_fallback() {
             eph.get_metadata(&eph_contract, "meta-k").unwrap(),
             Some("eph-meta".to_string())
         );
+        let eph_height = eph.get_open_chain_tip_height();
+        assert_eq!(
+            eph.get_metadata_manual(eph_height, &eph_contract, "meta-k")
+                .unwrap(),
+            Some("eph-meta".to_string())
+        );
         // Disk-backed metadata remains visible after ephemeral writes.
         assert_eq!(
             eph.get_metadata(&disk_contract, "meta-k").unwrap(),
+            Some("disk-meta".to_string())
+        );
+        assert_eq!(
+            eph.get_metadata_manual(0, &disk_contract, "meta-k")
+                .unwrap(),
             Some("disk-meta".to_string())
         );
 

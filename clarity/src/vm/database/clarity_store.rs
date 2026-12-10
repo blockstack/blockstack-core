@@ -14,8 +14,6 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-#[cfg(feature = "rusqlite")]
-use rusqlite::Connection;
 use stacks_common::types::chainstate::{StacksBlockId, TrieHash};
 use stacks_common::util::hash::{Sha512Trunc256Sum, hex_bytes, to_hex};
 
@@ -88,9 +86,6 @@ pub trait ClarityBackingStore {
 
     fn get_open_chain_tip_height(&mut self) -> u32;
     fn get_open_chain_tip(&mut self) -> StacksBlockId;
-
-    #[cfg(feature = "rusqlite")]
-    fn get_side_store(&mut self) -> &Connection;
 
     /// The handler to call after a contract call into `contract` returns a value, if
     /// any. The VM keeps a copy of the call's arguments only when this returns a
@@ -235,11 +230,6 @@ impl ClarityBackingStore for NullBackingStore {
         _hash: &TrieHash,
     ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
         panic!("NullBackingStore can't retrieve data")
-    }
-
-    #[cfg(feature = "rusqlite")]
-    fn get_side_store(&mut self) -> &Connection {
-        panic!("NullBackingStore has no side store")
     }
 
     fn get_block_at_height(&mut self, _height: u32) -> Option<StacksBlockId> {

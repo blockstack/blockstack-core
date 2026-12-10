@@ -3224,6 +3224,15 @@ impl SortitionDB {
             .expect("BUG: no snapshots in block_snapshots"))
     }
 
+    /// Get the canonical burnchain tip block height, given the DB path.
+    /// Opens SQLite directly in read-only mode without applying migrations or
+    /// requiring the current MARF schema.
+    pub fn get_canonical_burn_chain_tip_height_from_path(path: &str) -> Result<u64, db_error> {
+        let conn = SortitionDB::open_sqlite_readonly(path)?;
+        let sql = "SELECT block_height FROM snapshots WHERE pox_valid = 1 ORDER BY block_height DESC, burn_header_hash ASC LIMIT 1";
+        query_row(&conn, sql, NO_PARAMS)?.ok_or(db_error::NotFoundError)
+    }
+
     /// Is a particular database version supported by a given epoch?
     pub fn is_db_version_supported_in_epoch(epoch: StacksEpochId, version: u32) -> bool {
         if epoch >= StacksEpochId::Epoch21 {
@@ -12100,6 +12109,10 @@ pub mod tests {
             SortitionDB::get_highest_block_height_from_path(db_path_str).unwrap(),
             first_block_height
         );
+        assert_eq!(
+            SortitionDB::get_canonical_burn_chain_tip_height_from_path(db_path_str).unwrap(),
+            first_block_height
+        );
 
         // Attempting to begin a write transaction on the read-only handle must fail cleanly.
         assert!(matches!(ro_db.tx_begin(), Err(db_error::ReadOnly)));
@@ -12177,6 +12190,10 @@ pub mod tests {
         );
         assert_eq!(
             SortitionDB::get_highest_block_height_from_path(db_path_str).unwrap(),
+            first_block_height
+        );
+        assert_eq!(
+            SortitionDB::get_canonical_burn_chain_tip_height_from_path(db_path_str).unwrap(),
             first_block_height
         );
         {

@@ -19,7 +19,6 @@
 use std::cell::RefCell;
 
 use rstest::rstest;
-use rusqlite::Connection;
 use stacks_common::types::StacksEpochId;
 use stacks_common::types::chainstate::{StacksBlockId, TrieHash};
 use stacks_common::util::hash::Sha512Trunc256Sum;
@@ -104,9 +103,6 @@ impl ClarityBackingStore for RecordingStore {
     }
     fn get_open_chain_tip(&mut self) -> StacksBlockId {
         self.store.get_open_chain_tip()
-    }
-    fn get_side_store(&mut self) -> &Connection {
-        self.store.get_side_store()
     }
     fn get_cc_special_cases_handler(
         &self,

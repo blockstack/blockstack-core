@@ -16,11 +16,10 @@
 use std::mem;
 
 use clarity::util::hash::Sha512Trunc256Sum;
-use clarity::vm::database::sqlite::{sqlite_get_contract_hash, sqlite_insert_metadata};
+use clarity::vm::database::sqlite::sqlite_get_contract_hash;
 use clarity::vm::database::{ClarityBackingStore, SpecialCaseHandler, SqliteConnection};
 use clarity::vm::errors::{RuntimeError, VmExecutionError, VmInternalError};
 use clarity::vm::types::QualifiedContractIdentifier;
-use rusqlite::Connection;
 use stacks_common::codec::StacksMessageCodec;
 use stacks_common::types::chainstate::{BlockHeaderHash, StacksBlockId, TrieHash};
 use stacks_marf::marf::{MarfConnection, MarfTransaction};
@@ -464,11 +463,6 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         )
     }
 
-    /// Get a sqlite connection to the ephemeral MARF's RAM-backed side-store.
-    fn get_side_store(&mut self) -> &Connection {
-        self.ephemeral_marf.sqlite_conn()
-    }
-
     /// Get an ancestor block's ID at a given absolute height, off of the open tip.
     /// Returns Some(block-id) if there is a block at the given height.
     /// Returns None otherwise.
@@ -637,7 +631,14 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         key: &str,
         value: &str,
     ) -> Result<(), VmExecutionError> {
-        sqlite_insert_metadata(self, contract, key, value)
+        let bhh = self.get_open_chain_tip();
+        SqliteConnection::insert_metadata(
+            self.ephemeral_marf.sqlite_tx(),
+            &bhh,
+            &contract.to_string(),
+            key,
+            value,
+        )
     }
 
     /// Load up metadata for a given contract and metadata key, checking the RAM-backed ephemeral
@@ -660,12 +661,7 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         )? {
             return Ok(Some(value));
         }
-        SqliteConnection::get_metadata(
-            self.read_only_marf.get_side_store(),
-            &bhh,
-            &contract_str,
-            key,
-        )
+        SqliteConnection::get_metadata(self.read_only_marf.sqlite_conn(), &bhh, &contract_str, key)
     }
 
     /// Load up metadata at a specific block height for a given contract and metadata key, checking
@@ -695,12 +691,7 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
         )? {
             return Ok(Some(value));
         }
-        SqliteConnection::get_metadata(
-            self.read_only_marf.get_side_store(),
-            &bhh,
-            &contract_str,
-            key,
-        )
+        SqliteConnection::get_metadata(self.read_only_marf.sqlite_conn(), &bhh, &contract_str, key)
     }
 }
 

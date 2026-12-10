@@ -15,9 +15,9 @@
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread;
 use std::thread::JoinHandle;
 use std::time::Duration;
-use std::{fs, thread};
 
 use stacks::burnchains::Burnchain;
 use stacks::chainstate::burn::db::sortdb::SortitionDB;
@@ -242,30 +242,14 @@ impl BootRunLoop {
     }
 
     fn get_burn_height(config: &Config) -> u32 {
-        let burnchain = config.get_burnchain();
         let sortdb_path = config.get_burn_db_file_path();
-        if fs::metadata(&sortdb_path).is_err() {
-            // if the sortition db doesn't exist yet, don't try to open() it, because that creates the
-            // db file even if it doesn't instantiate the tables, which breaks connect() logic.
-            info!("Failed to open Sortition DB while checking current burn height, assuming height = 0");
-            return 0;
-        }
-
-        let Ok(sortdb) = SortitionDB::open(
-            &sortdb_path,
-            false,
-            burnchain.pox_constants,
-            Some(config.node.get_marf_opts()),
-        ) else {
-            info!("Failed to open Sortition DB while checking current burn height, assuming height = 0");
-            return 0;
-        };
-
-        let Ok(tip_sn) = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()) else {
+        let Ok(block_height) =
+            SortitionDB::get_canonical_burn_chain_tip_height_from_path(&sortdb_path)
+        else {
             info!("Failed to query Sortition DB for current burn height, assuming height = 0");
             return 0;
         };
 
-        u32::try_from(tip_sn.block_height).expect("FATAL: burn height exceeded u32")
+        u32::try_from(block_height).expect("FATAL: burn height exceeded u32")
     }
 }
