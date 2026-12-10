@@ -633,11 +633,11 @@ impl MicroblockMinerThread {
                 let settings =
                     config.make_block_builder_settings(0, true, globals.get_miner_status());
 
-                // port over unconfirmed state to this thread
+                // port over unconfirmed state to this thread for speculative microblock mining
                 chainstate.unconfirmed_state = if let Some(unconfirmed_state) =
                     relayer_thread.chainstate_ref().unconfirmed_state.as_ref()
                 {
-                    Some(unconfirmed_state.make_readonly_owned().ok()?)
+                    Some(unconfirmed_state.make_speculative_owned().ok()?)
                 } else {
                     None
                 };

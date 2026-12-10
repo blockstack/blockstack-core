@@ -105,33 +105,30 @@ pub fn sqlite_get_contract_hash(
     Ok((bhh, contract_hash))
 }
 
-pub fn sqlite_insert_metadata(
-    store: &mut dyn ClarityBackingStore,
+pub fn sqlite_insert_metadata<S: ClarityBackingStore>(
+    store: &mut S,
+    get_conn: impl FnOnce(&mut S) -> &Connection,
     contract: &QualifiedContractIdentifier,
     key: &str,
     value: &str,
 ) -> Result<(), VmExecutionError> {
     let bhh = store.get_open_chain_tip();
-    SqliteConnection::insert_metadata(
-        store.get_side_store(),
-        &bhh,
-        &contract.to_string(),
-        key,
-        value,
-    )
+    SqliteConnection::insert_metadata(get_conn(store), &bhh, &contract.to_string(), key, value)
 }
 
-pub fn sqlite_get_metadata(
-    store: &mut dyn ClarityBackingStore,
+pub fn sqlite_get_metadata<S: ClarityBackingStore>(
+    store: &mut S,
+    get_conn: impl FnOnce(&mut S) -> &Connection,
     contract: &QualifiedContractIdentifier,
     key: &str,
 ) -> Result<Option<String>, VmExecutionError> {
     let (bhh, _) = store.get_contract_hash(contract)?;
-    SqliteConnection::get_metadata(store.get_side_store(), &bhh, &contract.to_string(), key)
+    SqliteConnection::get_metadata(get_conn(store), &bhh, &contract.to_string(), key)
 }
 
-pub fn sqlite_get_metadata_manual(
-    store: &mut dyn ClarityBackingStore,
+pub fn sqlite_get_metadata_manual<S: ClarityBackingStore>(
+    store: &mut S,
+    get_conn: impl FnOnce(&mut S) -> &Connection,
     at_height: u32,
     contract: &QualifiedContractIdentifier,
     key: &str,
@@ -140,7 +137,7 @@ pub fn sqlite_get_metadata_manual(
         warn!("Unknown block height when manually querying metadata"; "block_height" => at_height);
         RuntimeError::BadBlockHeight(at_height.to_string())
     })?;
-    SqliteConnection::get_metadata(store.get_side_store(), &bhh, &contract.to_string(), key)
+    SqliteConnection::get_metadata(get_conn(store), &bhh, &contract.to_string(), key)
 }
 
 impl SqliteConnection {
@@ -396,18 +393,18 @@ impl ClarityBackingStore for MemoryBackingStore {
     }
 
     fn get_data(&mut self, key: &str) -> Result<Option<String>, VmExecutionError> {
-        SqliteConnection::get(self.get_side_store(), key)
+        SqliteConnection::get(&self.side_store, key)
     }
 
     fn get_data_from_path(&mut self, hash: &TrieHash) -> Result<Option<String>, VmExecutionError> {
-        SqliteConnection::get(self.get_side_store(), hash.to_string().as_str())
+        SqliteConnection::get(&self.side_store, hash.to_string().as_str())
     }
 
     fn get_data_with_proof(
         &mut self,
         key: &str,
     ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
-        Ok(SqliteConnection::get(self.get_side_store(), key)?.map(|x| (x, vec![])))
+        Ok(SqliteConnection::get(&self.side_store, key)?.map(|x| (x, vec![])))
     }
 
     fn get_data_with_proof_from_path(
@@ -415,10 +412,6 @@ impl ClarityBackingStore for MemoryBackingStore {
         hash: &TrieHash,
     ) -> Result<Option<(String, Vec<u8>)>, VmExecutionError> {
         self.get_data_with_proof(&hash.to_string())
-    }
-
-    fn get_side_store(&mut self) -> &Connection {
-        &self.side_store
     }
 
     fn get_block_at_height(&mut self, height: u32) -> Option<StacksBlockId> {
@@ -443,7 +436,7 @@ impl ClarityBackingStore for MemoryBackingStore {
 
     fn put_all_data(&mut self, items: Vec<(String, String)>) -> Result<(), VmExecutionError> {
         for (key, value) in items.into_iter() {
-            SqliteConnection::put(self.get_side_store(), &key, &value)?;
+            SqliteConnection::put(&self.side_store, &key, &value)?;
         }
         Ok(())
     }
@@ -461,7 +454,7 @@ impl ClarityBackingStore for MemoryBackingStore {
         key: &str,
         value: &str,
     ) -> Result<(), VmExecutionError> {
-        sqlite_insert_metadata(self, contract, key, value)
+        sqlite_insert_metadata(self, |s| &s.side_store, contract, key, value)
     }
 
     fn get_metadata(
@@ -469,7 +462,7 @@ impl ClarityBackingStore for MemoryBackingStore {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata(self, contract, key)
+        sqlite_get_metadata(self, |s| &s.side_store, contract, key)
     }
 
     fn get_metadata_manual(
@@ -478,7 +471,7 @@ impl ClarityBackingStore for MemoryBackingStore {
         contract: &QualifiedContractIdentifier,
         key: &str,
     ) -> Result<Option<String>, VmExecutionError> {
-        sqlite_get_metadata_manual(self, at_height, contract, key)
+        sqlite_get_metadata_manual(self, |s| &s.side_store, at_height, contract, key)
     }
 }
 
@@ -495,8 +488,14 @@ mod tests {
         let nonexistent_height = 42;
         let key = "some-metadata-key";
 
-        let err = sqlite_get_metadata_manual(&mut store, nonexistent_height, &contract_id, key)
-            .unwrap_err();
+        let err = sqlite_get_metadata_manual(
+            &mut store,
+            |s| &s.side_store,
+            nonexistent_height,
+            &contract_id,
+            key,
+        )
+        .unwrap_err();
 
         assert!(
             matches!(

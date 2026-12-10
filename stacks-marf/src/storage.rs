@@ -1598,7 +1598,9 @@ fn marf_sqlite_open<P: AsRef<Path>>(
 ) -> Result<Connection, Error> {
     let db = sqlite_open(db_path, open_flags, foreign_keys)?;
     sql_pragma(&db, "mmap_size", &SQLITE_MMAP_SIZE)?;
-    sql_pragma(&db, "page_size", &SQLITE_MARF_PAGE_SIZE)?;
+    if !open_flags.contains(OpenFlags::SQLITE_OPEN_READ_ONLY) {
+        sql_pragma(&db, "page_size", &SQLITE_MARF_PAGE_SIZE)?;
+    }
     Ok(db)
 }
 
@@ -1774,6 +1776,12 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
     /// fidelity over how a transaction failure is classified in their own error
     /// type; MARF-internal callers convert with `?` as usual.
     pub fn sqlite_tx(&mut self) -> Result<Transaction<'_>, rusqlite::Error> {
+        if self.readonly() {
+            return Err(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_READONLY),
+                Some("MARF storage opened read-only".to_string()),
+            ));
+        }
         tx_begin_immediate(&mut self.db)
     }
 
@@ -1836,6 +1844,12 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
 
         if readonly {
             trie_sql::ensure_no_migration_necessary::<T>(&mut db)?;
+            if trie_sql::detect_partial_migration(&db)? {
+                return Err(Error::CorruptionError(
+                    "PARTIAL MIGRATION DETECTED! This is an irrecoverable error. You will need to restart your node from genesis."
+                        .to_string(),
+                ));
+            }
         } else {
             let prev_schema_version = trie_sql::migrate_tables_if_needed::<T>(&mut db)?;
             // Only the schema-2 migration moved trie blobs to external storage.
@@ -1926,6 +1940,13 @@ impl<T: MarfTrieId> TrieFileStorage<T> {
         marf_opts: MARFOpenOpts,
     ) -> Result<TrieFileStorage<T>, Error> {
         TrieFileStorage::open_opts(db_path, false, true, marf_opts)
+    }
+
+    pub fn open_unconfirmed_readonly(
+        db_path: &str,
+        marf_opts: MARFOpenOpts,
+    ) -> Result<TrieFileStorage<T>, Error> {
+        TrieFileStorage::open_opts(db_path, true, true, marf_opts)
     }
 
     pub fn readonly(&self) -> bool {
@@ -3051,10 +3072,6 @@ impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
         node: &TrieNodeType,
         w: &mut W,
     ) -> Result<(), Error> {
-        if self.data.readonly {
-            return Err(Error::ReadOnlyError);
-        }
-
         trace!("write_children_hashes for {:?}", node);
 
         let mut map = TrieSqlHashMapCursor {
@@ -3077,22 +3094,26 @@ impl<T: MarfTrieId> TrieStorageConnection<'_, T> {
         }
 
         // storage points to committed state
-        if let Some(blobs) = self.blobs.as_mut() {
+        let block_id = self.data.cur_block_id.ok_or_else(|| {
+            error!("Failed to get cur block as hash reader");
+            Error::NotFoundError
+        })?;
+        if self.unconfirmed_block_id == Some(block_id) {
+            // persisted unconfirmed tries store their data in SQLite even when external blobs are enabled
+            let mut cursor = TrieSqlCursor {
+                db: &self.db,
+                block_id,
+            };
+            TrieStorageConnection::<T>::inner_write_children_hashes(&mut cursor, &mut map, node, w)
+        } else if let Some(blobs) = self.blobs.as_mut() {
             // tries stored on file
-            let block_id = self.data.cur_block_id.ok_or_else(|| {
-                error!("Failed to get cur block as hash reader");
-                Error::NotFoundError
-            })?;
             let mut cursor = TrieFileNodeHashReader::new(&self.db, blobs, block_id);
             TrieStorageConnection::<T>::inner_write_children_hashes(&mut cursor, &mut map, node, w)
         } else {
             // tries stored in DB
             let mut cursor = TrieSqlCursor {
                 db: &self.db,
-                block_id: self.data.cur_block_id.ok_or_else(|| {
-                    error!("Failed to get cur block as hash reader");
-                    Error::NotFoundError
-                })?,
+                block_id,
             };
             TrieStorageConnection::<T>::inner_write_children_hashes(&mut cursor, &mut map, node, w)
         }

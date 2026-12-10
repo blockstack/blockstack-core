@@ -77,6 +77,21 @@ impl<M: CostMetric> WeightedMedianFeeRateEstimator<M> {
         })
     }
 
+    /// Open an existing fee rate estimator database in read-only mode.
+    /// Does not create the database or acquire write locks.
+    pub fn open_readonly(p: &Path, metric: M, window_size: u32) -> Result<Self, SqliteError> {
+        let db = sqlite_open(p, OpenFlags::SQLITE_OPEN_READ_ONLY, false)?;
+        if !table_exists(&db, "median_fee_estimator")? {
+            return Err(SqliteError::InvalidQuery);
+        }
+        Ok(Self {
+            db,
+            metric,
+            window_size,
+            full_block_weight: PROPORTION_RESOLUTION,
+        })
+    }
+
     /// Check if the SQL database was already created. Necessary to avoid races if
     ///  different threads open an estimator at the same time.
     fn db_already_instantiated(tx: &SqlTransaction) -> Result<bool, SqliteError> {

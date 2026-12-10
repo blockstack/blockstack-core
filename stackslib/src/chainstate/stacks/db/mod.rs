@@ -32,12 +32,13 @@ use clarity::vm::representations::ContractName;
 use clarity::vm::resource_limiter::ResourceBudget;
 use clarity::vm::types::TupleData;
 use clarity::vm::Value;
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, Row};
 use serde::de::Error as de_Error;
 use serde::Deserialize;
 use stacks_common::codec::{read_next, write_next, StacksMessageCodec};
 use stacks_common::types::chainstate::{StacksAddress, StacksBlockId, TrieHash};
 use stacks_common::types::sqlite::NO_PARAMS;
+use stacks_common::util::db::sqlite_open;
 use stacks_common::util::hash::{hex_bytes, to_hex};
 use stacks_marf::marf::{test_override_marf_compression, MARFOpenOpts, MarfConnection, MARF};
 use stacks_marf::ClarityMarfTrieId;
@@ -1062,17 +1063,23 @@ impl StacksChainState {
         Ok(marf)
     }
 
-    /// Load the chainstate DBConfig, given the path to the chainstate root
+    /// Load the chainstate DBConfig, given the path to the chainstate root.
+    ///
+    /// Opens `index.sqlite` directly in read-only SQLite mode so legacy MARF
+    /// schemas remain inspectable prior to migration without opening trie blobs.
     pub fn get_db_config_from_path(chainstate_root_path: &str) -> Result<DBConfig, db_error> {
         let index_pathbuf =
             StacksChainState::header_index_root_path(PathBuf::from(chainstate_root_path));
-        let index_path = index_pathbuf
-            .to_str()
-            .ok_or_else(|| db_error::ParseError)?
-            .to_string();
+        if let Err(e) = fs::metadata(&index_pathbuf) {
+            return if e.kind() == io::ErrorKind::NotFound {
+                Err(db_error::NoDBError)
+            } else {
+                Err(db_error::IOError(e))
+            };
+        }
 
-        let marf = StacksChainState::open_index(&index_path, None)?;
-        StacksChainState::load_db_config(marf.sqlite_conn())
+        let conn = sqlite_open(&index_pathbuf, OpenFlags::SQLITE_OPEN_READ_ONLY, false)?;
+        StacksChainState::load_db_config(&conn)
     }
 
     pub fn load_db_config(conn: &DBConn) -> Result<DBConfig, db_error> {
@@ -1238,6 +1245,23 @@ impl StacksChainState {
         Ok(())
     }
 
+    fn open_db_readonly(
+        mainnet: bool,
+        chain_id: u32,
+        index_path: &str,
+        marf_opts: Option<MARFOpenOpts>,
+    ) -> Result<MARF<StacksBlockId>, Error> {
+        if fs::metadata(index_path).is_err() {
+            return Err(Error::DBError(db_error::NoDBError));
+        }
+
+        let marf = StacksChainState::open_index_readonly(index_path, marf_opts)?;
+        if Self::need_schema_migrations(marf.sqlite_conn(), mainnet, chain_id)? {
+            return Err(Error::InvalidChainstateDB);
+        }
+        Ok(marf)
+    }
+
     fn open_db(
         mainnet: bool,
         chain_id: u32,
@@ -1310,6 +1334,19 @@ impl StacksChainState {
         open_opts.external_blobs = true;
         test_override_marf_compression(&mut open_opts);
         let marf = MARF::from_path(marf_path, open_opts).map_err(db_error::IndexError)?;
+        Ok(marf)
+    }
+
+    /// Open an existing chainstate MARF index database and its associated blobs file in read-only mode.
+    pub fn open_index_readonly(
+        marf_path: &str,
+        marf_opts: Option<MARFOpenOpts>,
+    ) -> Result<MARF<StacksBlockId>, db_error> {
+        test_debug!("Open read-only MARF index at {}", marf_path);
+        let mut open_opts = marf_opts.unwrap_or(MARFOpenOpts::default());
+        open_opts.external_blobs = true;
+        test_override_marf_compression(&mut open_opts);
+        let marf = MARF::from_path_readonly(marf_path, open_opts).map_err(db_error::IndexError)?;
         Ok(marf)
     }
 
@@ -1879,10 +1916,97 @@ impl StacksChainState {
         StacksChainState::open_and_exec(mainnet, chain_id, path_str, None, marf_opts)
     }
 
+    /// Open an existing `StacksChainState` strictly read-only.
+    /// All underlying SQLite connections (`index.sqlite`, `vm/clarity/marf.sqlite`, and
+    /// `nakamoto_staging_blocks.sqlite`) and MARF external blob files are opened read-only without
+    /// acquiring write locks or running migrations.
+    pub fn open_readonly(
+        mainnet: bool,
+        chain_id: u32,
+        path_str: &str,
+        marf_opts: Option<MARFOpenOpts>,
+    ) -> Result<StacksChainState, Error> {
+        let path = PathBuf::from(path_str);
+        let blocks_path = StacksChainState::blocks_path(path.clone());
+        let blocks_path_root = blocks_path
+            .to_str()
+            .ok_or_else(|| Error::DBError(db_error::ParseError))?
+            .to_string();
+
+        let clarity_state_index_root_path =
+            StacksChainState::vm_state_index_root_path(path.clone());
+        let clarity_state_index_root = clarity_state_index_root_path
+            .to_str()
+            .ok_or_else(|| Error::DBError(db_error::ParseError))?
+            .to_string();
+
+        let clarity_state_index_marf_path =
+            StacksChainState::vm_state_index_marf_path(path.clone());
+        let clarity_state_index_marf = clarity_state_index_marf_path
+            .to_str()
+            .ok_or_else(|| Error::DBError(db_error::ParseError))?
+            .to_string();
+
+        let header_index_root_path = StacksChainState::header_index_root_path(path.clone());
+        let header_index_root = header_index_root_path
+            .to_str()
+            .ok_or_else(|| Error::DBError(db_error::ParseError))?
+            .to_string();
+
+        let nakamoto_staging_blocks_path =
+            StacksChainState::static_get_nakamoto_staging_blocks_path(path)?;
+        let nakamoto_staging_blocks_conn =
+            StacksChainState::open_nakamoto_staging_blocks(&nakamoto_staging_blocks_path, false)?;
+
+        let state_db = StacksChainState::open_db_readonly(
+            mainnet,
+            chain_id,
+            &header_index_root,
+            marf_opts.clone(),
+        )?;
+
+        let vm_state = MarfedKV::open_readonly(
+            &clarity_state_index_root,
+            Some(&StacksBlockHeader::make_index_block_hash(
+                &MINER_BLOCK_CONSENSUS_HASH,
+                &MINER_BLOCK_HEADER_HASH,
+            )),
+            marf_opts.clone(),
+        )
+        .map_err(|e| Error::ClarityError(e.into()))?;
+
+        let clarity_state = ClarityInstance::new(mainnet, chain_id, vm_state);
+
+        Ok(StacksChainState {
+            mainnet,
+            chain_id,
+            clarity_state,
+            nakamoto_staging_blocks_conn,
+            state_index: MarfHeadersDB::new(state_db),
+            blocks_path: blocks_path_root,
+            clarity_state_index_path: clarity_state_index_marf,
+            clarity_state_index_root,
+            root_path: path_str.to_string(),
+            unconfirmed_state: None,
+            fault_injection: StacksChainStateFaults::new(),
+            marf_opts,
+        })
+    }
+
     /// Re-open the chainstate -- i.e. to get a new handle to it using an existing chain state's
     /// parameters
     pub fn reopen(&self) -> Result<(StacksChainState, Vec<StacksTransactionReceipt>), Error> {
         StacksChainState::open(
+            self.mainnet,
+            self.chain_id,
+            &self.root_path,
+            self.marf_opts.clone(),
+        )
+    }
+
+    /// Re-open the chainstate in read-only mode using this instance's parameters.
+    pub fn reopen_readonly(&self) -> Result<StacksChainState, Error> {
+        StacksChainState::open_readonly(
             self.mainnet,
             self.chain_id,
             &self.root_path,
@@ -1900,6 +2024,24 @@ impl StacksChainState {
             .to_string();
 
         let state_index = StacksChainState::open_db(
+            self.mainnet,
+            self.chain_id,
+            &header_index_root,
+            self.marf_opts.clone(),
+        )?;
+        Ok(state_index.into_sqlite_conn())
+    }
+
+    /// Re-open the chainstate header index DB in read-only mode.
+    pub fn reopen_db_readonly(&self) -> Result<DBConn, Error> {
+        let path = PathBuf::from(self.root_path.clone());
+        let header_index_root_path = StacksChainState::header_index_root_path(path);
+        let header_index_root = header_index_root_path
+            .to_str()
+            .ok_or_else(|| Error::DBError(db_error::ParseError))?
+            .to_string();
+
+        let state_index = StacksChainState::open_db_readonly(
             self.mainnet,
             self.chain_id,
             &header_index_root,
@@ -3388,5 +3530,111 @@ pub mod test {
         assert_eq!(block_size, "1000", "Block size should be preserved");
 
         Ok(())
+    }
+
+    #[test]
+    fn test_chainstate_open_readonly_under_write_locks() {
+        use rusqlite::OpenFlags;
+        use stacks_common::util::db::sqlite_open;
+
+        use crate::util_lib::db::tx_begin_immediate;
+
+        let missing_dir = tempfile::tempdir().unwrap();
+        let missing_path = missing_dir.path().join("nonexistent-chainstate");
+        assert!(StacksChainState::open_readonly(
+            false,
+            CHAIN_ID_TESTNET,
+            missing_path.to_str().unwrap(),
+            None,
+        )
+        .is_err());
+        assert!(
+            !missing_path.exists(),
+            "open_readonly must not create chainstate directories"
+        );
+
+        let rw_chainstate = TestChainstateBuilder::new_testnet(function_name!()).build();
+        let root_path = rw_chainstate.root_path.clone();
+
+        // Hold active SQLite write locks (BEGIN IMMEDIATE) on all three chainstate databases
+        // simultaneously: header index, Clarity MARF, and Nakamoto staging blocks.
+        let mut index_conn = rw_chainstate.reopen_db().unwrap();
+        let index_write_tx = tx_begin_immediate(&mut index_conn).unwrap();
+
+        let mut clarity_conn = sqlite_open(
+            &rw_chainstate.clarity_state_index_path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+            false,
+        )
+        .unwrap();
+        let clarity_write_tx = tx_begin_immediate(&mut clarity_conn).unwrap();
+
+        let staging_path = rw_chainstate.get_nakamoto_staging_blocks_path().unwrap();
+        let mut staging_conn =
+            sqlite_open(&staging_path, OpenFlags::SQLITE_OPEN_READ_WRITE, false).unwrap();
+        let staging_write_tx = tx_begin_immediate(&mut staging_conn).unwrap();
+
+        // Opening read-only must succeed immediately without contending on any write lock.
+        let ro_chainstate =
+            StacksChainState::open_readonly(false, CHAIN_ID_TESTNET, &root_path, None).unwrap();
+        let _reopened_ro = ro_chainstate.reopen_readonly().unwrap();
+        let reopened_db_ro = ro_chainstate.reopen_db_readonly().unwrap();
+
+        // Reads through the read-only handles succeed while all write locks are held.
+        let db_cfg = StacksChainState::load_db_config(&reopened_db_ro).unwrap();
+        assert_eq!(db_cfg.chain_id, CHAIN_ID_TESTNET);
+        assert_eq!(
+            StacksChainState::get_db_config_from_path(&root_path)
+                .unwrap()
+                .chain_id,
+            CHAIN_ID_TESTNET
+        );
+
+        // Attempting a write through the read-only handle must fail cleanly.
+        let mut ro_chainstate = ro_chainstate;
+        assert!(ro_chainstate.db_tx_begin().is_err());
+
+        drop(staging_write_tx);
+        drop(clarity_write_tx);
+        drop(index_write_tx);
+    }
+
+    #[test]
+    fn test_get_db_config_from_path_legacy_marf_schema() {
+        let rw_chainstate = TestChainstateBuilder::new_testnet(function_name!()).build();
+        let root_path = rw_chainstate.root_path.clone();
+        drop(rw_chainstate);
+
+        let index_path = StacksChainState::header_index_root_path(PathBuf::from(&root_path));
+        {
+            let conn = sqlite_open(&index_path, OpenFlags::SQLITE_OPEN_READ_WRITE, false).unwrap();
+            conn.execute_batch(
+                "UPDATE schema_version SET version = 3;
+                 UPDATE migrated_version SET version = 3;",
+            )
+            .unwrap();
+        }
+
+        // Strict read-only chainstate open rejects an unmigrated MARF schema.
+        assert!(
+            StacksChainState::open_readonly(false, CHAIN_ID_TESTNET, &root_path, None).is_err()
+        );
+
+        // `get_db_config_from_path` reads `db_config` directly via read-only SQLite without
+        // requiring the current MARF schema or mutating the database.
+        let db_cfg = StacksChainState::get_db_config_from_path(&root_path).unwrap();
+        assert_eq!(db_cfg.chain_id, CHAIN_ID_TESTNET);
+        assert!(!db_cfg.mainnet);
+
+        let conn = sqlite_open(&index_path, OpenFlags::SQLITE_OPEN_READ_ONLY, false).unwrap();
+        let marf_version: u64 = conn
+            .query_row("SELECT version FROM schema_version", NO_PARAMS, |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            marf_version, 3,
+            "get_db_config_from_path must not migrate the MARF schema"
+        );
     }
 }
