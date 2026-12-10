@@ -36,3 +36,10 @@ path = "fuzz_targets/p2p_message.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "p2p_inbound"
+path = "fuzz_targets/p2p_inbound.rs"
+test = false
+doc = false
+bench = false

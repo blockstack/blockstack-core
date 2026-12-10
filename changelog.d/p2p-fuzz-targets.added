@@ -1,0 +1,1 @@
+Added fuzz targets for decoding p2p messages and for framing the byte stream of an inbound p2p connection (`stackslib/fuzz`).
