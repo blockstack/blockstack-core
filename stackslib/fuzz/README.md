@@ -2,6 +2,14 @@
 
 This directory contains fuzz targets for the stackslib package using [libfuzzer-sys](https://docs.rs/libfuzzer-sys/).
 
+## Targets
+
+| Target | Input | Checks |
+|---|---|---|
+| `bitcoin_blocks_parser_parse_tx_raw` | A Bitcoin transaction, at an arbitrary block height and epoch | Parsing it for burnchain operations doesn't panic |
+| `p2p_message` | Bytes from a p2p peer | Decoding them as a `Preamble` and as a `StacksMessage`, logging the message, and checking a handshake's signature against the key it carries doesn't panic; each decoded value re-encodes to bytes that decode to the same value |
+| `p2p_inbound` | A byte stream from an inbound p2p peer, split into arbitrary reads, with and without the peer's key known | `ConversationP2P::recv` doesn't panic; the messages framed, and whether the connection fails, don't depend on how the stream was split; no message is framed from fewer bytes than the smallest message |
+
 ## Requirements
 
 - Rust nightly toolchain, required by `cargo fuzz` for sanitizer
