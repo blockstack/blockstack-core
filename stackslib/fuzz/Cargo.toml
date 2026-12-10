@@ -29,3 +29,10 @@ path = "fuzz_targets/bitcoin_blocks_parser_parse_tx_raw.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "p2p_message"
+path = "fuzz_targets/p2p_message.rs"
+test = false
+doc = false
+bench = false
