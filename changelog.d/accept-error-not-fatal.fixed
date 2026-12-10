@@ -1,0 +1,1 @@
+Fixed the node exiting when accepting an incoming p2p or RPC connection fails; the p2p thread now keeps running and tries again on its next network poll.
