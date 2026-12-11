@@ -152,8 +152,9 @@ fn signatures_are_well_formed() {
     }
 }
 
-/// Closing a frame is charged per entry it holds, whichever function closes
-/// it: `frame_close` its own frame, `call` the callee's.
+/// Closing a frame is charged per entry it holds, by the one function that
+/// closes it: `frame_close` a module-opened frame, `call` the callee's. No
+/// other function carries the charge, so no frame is charged twice.
 #[test]
 fn closing_a_frame_is_charged_per_entry() {
     for function in &HOST_FUNCTIONS {

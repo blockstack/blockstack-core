@@ -186,6 +186,16 @@ pub enum Charge {
     /// counted as they were recorded. Closing a frame merges them into its
     /// parent or undoes them, and frames a module opens nest without limit,
     /// so no price paid when an entry is recorded covers its merges.
+    ///
+    /// `frame_close` is charged for the module-opened frame it closes, and
+    /// `call` for the callee's frame, whichever runtime the callee is in (a
+    /// legacy callee never calls `result_set`, so `result_set` could not
+    /// carry the charge for every callee). Three frame closes are charged by
+    /// the host outside this table (ABI 9.2): the transaction entry point's,
+    /// closed by its `result_set`, which cannot carry the charge because it
+    /// also closes the frames of Wasm callees that `call` pays for; `init`'s,
+    /// closed when `init` returns; and that of a Wasm callee reached from
+    /// legacy, charged to the callee's fuel.
     FrameEntries,
 }
 
