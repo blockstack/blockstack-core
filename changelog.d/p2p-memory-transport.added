@@ -1,0 +1,1 @@
+Added an in-memory p2p transport for tests. It connects peers without TCP sockets, and can inject network faults such as partitions, connection resets and silently dropped links.
