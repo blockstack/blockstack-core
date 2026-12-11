@@ -10,6 +10,7 @@ import {
   registerSignerManagerV2,
   signerManagerV2,
   signerManagerV2Errors,
+  testSigner,
 } from './pox-5-helpers';
 
 const deployer = accounts.deployer.address;
@@ -42,22 +43,36 @@ test('staking with payout-config calldata stores the config', () => {
   expect(rov(signerManagerV2.getPayoutConfig(alice))).toEqual(config);
 });
 
-test('staking without calldata clears an existing config', () => {
+function extend(signerCalldata: Uint8Array | null) {
+  return pox5.stakeUpdate({
+    signerManager: signerManagerV2.identifier,
+    oldSignerManager: signerManagerV2.identifier,
+    cyclesToExtend: 1n,
+    amountIncrease: 0n,
+    signerCalldata,
+  });
+}
+
+test('staking without calldata leaves an existing config unchanged', () => {
   const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
   txOk(stake(payoutConfigCalldata(config)), alice);
-  txOk(
-    pox5.stakeUpdate({
-      signerManager: signerManagerV2.identifier,
-      oldSignerManager: signerManagerV2.identifier,
-      cyclesToExtend: 1n,
-      amountIncrease: 0n,
-      signerCalldata: null,
-    }),
-    alice,
-  );
-  expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+  txOk(extend(null), alice);
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toEqual(config);
+
+  // A config set directly also survives staking without calldata.
   txOk(stake(), bob);
-  expect(rov(signerManagerV2.getPayoutConfig(bob))).toBeNull();
+  const direct = { l1Withdrawal: null, sbtcRecipient: charlie };
+  txOk(signerManagerV2.setPayoutConfig(direct), bob);
+  txOk(extend(null), bob);
+  expect(rov(signerManagerV2.getPayoutConfig(bob))).toEqual(direct);
+});
+
+test('calldata with no destinations clears the payout destination', () => {
+  const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
+  txOk(stake(payoutConfigCalldata(config)), alice);
+  const empty = { l1Withdrawal: null, sbtcRecipient: null };
+  txOk(extend(payoutConfigCalldata(empty)), alice);
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toEqual(empty);
 });
 
 test('malformed calldata and pox-addrs are rejected', () => {
@@ -95,6 +110,59 @@ test('malformed calldata and pox-addrs are rejected', () => {
     ).value,
   ).toBe(signerManagerV2Errors.ERR_INVALID_POX_ADDR);
   expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+});
+
+test('a zero-length pox-addr version is rejected', () => {
+  const config = randomPayoutConfig({ l1Fee: 100n, minClaim: 0n });
+  config.l1Withdrawal!.poxAddr.version = new Uint8Array([]);
+  expect(
+    rovErr(signerManagerV2.checkPoxAddr(config.l1Withdrawal!.poxAddr)),
+  ).toBe(signerManagerV2Errors.ERR_INVALID_POX_ADDR);
+  expect(txErr(stake(payoutConfigCalldata(config)), alice).value).toBe(
+    signerManagerV2Errors.ERR_INVALID_POX_ADDR,
+  );
+  expect(txErr(signerManagerV2.setPayoutConfig(config), alice).value).toBe(
+    signerManagerV2Errors.ERR_INVALID_POX_ADDR,
+  );
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+});
+
+test('sbtc and fee recipients must be on this network and not the manager', () => {
+  const mainnet = 'SP2J6ZY48GV1EZ5V2V5RB9MP66SW86PYKKNRV9EJ7';
+  for (const recipient of [mainnet, signerManagerV2.identifier]) {
+    const config = { l1Withdrawal: null, sbtcRecipient: recipient };
+    expect(txErr(stake(payoutConfigCalldata(config)), alice).value).toBe(
+      signerManagerV2Errors.ERR_INVALID_RECIPIENT,
+    );
+    expect(txErr(signerManagerV2.setPayoutConfig(config), alice).value).toBe(
+      signerManagerV2Errors.ERR_INVALID_RECIPIENT,
+    );
+    expect(
+      txErr(signerManagerV2.withdrawFees(0n, recipient), deployer).value,
+    ).toBe(signerManagerV2Errors.ERR_INVALID_RECIPIENT);
+    expect(
+      txErr(signerManagerV2.sweepFeeRefunds(recipient), deployer).value,
+    ).toBe(signerManagerV2Errors.ERR_INVALID_RECIPIENT);
+  }
+  expect(rov(signerManagerV2.getPayoutConfig(alice))).toBeNull();
+  txOk(
+    signerManagerV2.setPayoutConfig({ l1Withdrawal: null, sbtcRecipient: bob }),
+    alice,
+  );
+});
+
+test('register-self rejects a signer manager other than itself', () => {
+  expect(
+    txErr(
+      signerManagerV2.registerSelf({
+        signerManager: testSigner.identifier,
+        signerKey: new Uint8Array(33),
+        authId: 2n,
+        signerSig: new Uint8Array(65),
+      }),
+      deployer,
+    ).value,
+  ).toBe(signerManagerV2Errors.ERR_INVALID_SIGNER_MANAGER);
 });
 
 test('configs with both l1-withdrawal and sbtc-recipient are rejected', () => {
@@ -226,9 +294,13 @@ test('the last admin cannot remove themselves', () => {
     txErr(signerManagerV2.updateAdmin(deployer, false), deployer).value,
   ).toBe(signerManagerV2Errors.ERR_LAST_ADMIN);
 
-  // Re-enabling an existing admin or disabling a non-admin is a no-op.
-  txOk(signerManagerV2.updateAdmin(deployer, true), deployer);
-  txOk(signerManagerV2.updateAdmin(bob, false), deployer);
+  // Re-enabling an existing admin or disabling a non-admin is rejected.
+  expect(
+    txErr(signerManagerV2.updateAdmin(deployer, true), deployer).value,
+  ).toBe(signerManagerV2Errors.ERR_ADMIN_UNCHANGED);
+  expect(txErr(signerManagerV2.updateAdmin(bob, false), deployer).value).toBe(
+    signerManagerV2Errors.ERR_ADMIN_UNCHANGED,
+  );
   expect(rov(signerManagerV2.getAdminCount())).toBe(1n);
 
   txOk(signerManagerV2.updateAdmin(alice, true), deployer);

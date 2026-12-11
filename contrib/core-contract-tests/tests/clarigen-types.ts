@@ -11003,14 +11003,14 @@ export const contracts = {
         args: [],
         outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
       } as TypedAbiFunction<[], Response<boolean, bigint>>,
-      authorizePox5: {
-        name: 'authorize-pox-5',
+      authorizeDirectCaller: {
+        name: 'authorize-direct-caller',
         access: 'private',
         args: [],
         outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
       } as TypedAbiFunction<[], Response<boolean, bigint>>,
-      authorizeStaker: {
-        name: 'authorize-staker',
+      authorizePox5: {
+        name: 'authorize-pox-5',
         access: 'private',
         args: [],
         outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
@@ -11033,17 +11033,11 @@ export const contracts = {
       debitPending: {
         name: 'debit-pending',
         access: 'private',
-        args: [
-          { name: 'staker', type: 'principal' },
-          { name: 'amount', type: 'uint128' },
-        ],
-        outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
+        args: [{ name: 'staker', type: 'principal' }],
+        outputs: { type: { response: { ok: 'uint128', error: 'uint128' } } },
       } as TypedAbiFunction<
-        [
-          staker: TypedAbiArg<string, 'staker'>,
-          amount: TypedAbiArg<number | bigint, 'amount'>,
-        ],
-        Response<boolean, bigint>
+        [staker: TypedAbiArg<string, 'staker'>],
+        Response<bigint, bigint>
       >,
       initiateWithdrawal: {
         name: 'initiate-withdrawal',
@@ -11659,6 +11653,15 @@ export const contracts = {
         ],
         Response<boolean, bigint>
       >,
+      checkValidRecipient: {
+        name: 'check-valid-recipient',
+        access: 'read_only',
+        args: [{ name: 'recipient', type: 'principal' }],
+        outputs: { type: { response: { ok: 'bool', error: 'uint128' } } },
+      } as TypedAbiFunction<
+        [recipient: TypedAbiArg<string, 'recipient'>],
+        Response<boolean, bigint>
+      >,
       getAdminCount: {
         name: 'get-admin-count',
         access: 'read_only',
@@ -12001,6 +12004,16 @@ export const contracts = {
         type: 'uint128',
         access: 'constant',
       } as TypedAbiVariable<bigint>,
+      ERR_ADMIN_UNCHANGED: {
+        name: 'ERR_ADMIN_UNCHANGED',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
       ERR_BELOW_DUST_LIMIT: {
         name: 'ERR_BELOW_DUST_LIMIT',
         type: {
@@ -12051,6 +12064,16 @@ export const contracts = {
         },
         access: 'constant',
       } as TypedAbiVariable<Response<null, bigint>>,
+      ERR_INSUFFICIENT_RESERVE: {
+        name: 'ERR_INSUFFICIENT_RESERVE',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
       ERR_INVALID_CALLDATA: {
         name: 'ERR_INVALID_CALLDATA',
         type: {
@@ -12083,6 +12106,26 @@ export const contracts = {
       } as TypedAbiVariable<Response<null, bigint>>,
       ERR_INVALID_POX_ADDR: {
         name: 'ERR_INVALID_POX_ADDR',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
+      ERR_INVALID_RECIPIENT: {
+        name: 'ERR_INVALID_RECIPIENT',
+        type: {
+          response: {
+            ok: 'none',
+            error: 'uint128',
+          },
+        },
+        access: 'constant',
+      } as TypedAbiVariable<Response<null, bigint>>,
+      ERR_INVALID_SIGNER_MANAGER: {
+        name: 'ERR_INVALID_SIGNER_MANAGER',
         type: {
           response: {
             ok: 'none',
@@ -12250,6 +12293,10 @@ export const contracts = {
     },
     constants: {
       DUST_LIMIT: 546n,
+      ERR_ADMIN_UNCHANGED: {
+        isOk: false,
+        value: 1_021n,
+      },
       ERR_BELOW_DUST_LIMIT: {
         isOk: false,
         value: 1_014n,
@@ -12270,6 +12317,10 @@ export const contracts = {
         isOk: false,
         value: 1_012n,
       },
+      ERR_INSUFFICIENT_RESERVE: {
+        isOk: false,
+        value: 1_020n,
+      },
       ERR_INVALID_CALLDATA: {
         isOk: false,
         value: 1_003n,
@@ -12285,6 +12336,14 @@ export const contracts = {
       ERR_INVALID_POX_ADDR: {
         isOk: false,
         value: 1_004n,
+      },
+      ERR_INVALID_RECIPIENT: {
+        isOk: false,
+        value: 1_022n,
+      },
+      ERR_INVALID_SIGNER_MANAGER: {
+        isOk: false,
+        value: 1_023n,
       },
       ERR_LAST_ADMIN: {
         isOk: false,

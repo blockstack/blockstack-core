@@ -2,32 +2,35 @@
 ;;
 ;; This contract allows stakers to set a `pox-addr` that, when present, allows
 ;; rewards to be automatically withdrawn to BTC via an sBTC withdrawal. Anyone
-;; can trigger this withdrawal, which allows for passively receiving L1 rewards.
+;; can trigger this withdrawal after the staker's pending balance reaches their
+;; `min-claim`. This lets stakers passively receive L1 rewards.
 ;;
 ;; Admins of this contract can set fees. When fees are set, they are automatically
 ;; deducted from any stakers _newly calculated_ rewards. That means that if a staker
 ;; has not had their rewards crystallized in some amount of time, then a new fee
 ;; rate is set, the next time `claim-rewards` is called will have fees taken
 ;; from rewards _even before_ the fee was set. The rate is then fixed for that cycle.
-;; Admins can set a `max-fee-bips` which determines the maximum fee that can be
-;; set for earned rewards, and this value can only ever be lowered.
+;; Admins can set `max-fees-bips`, the highest fee rate that `update-fees`
+;; accepts. Admins can only lower this value. It starts at `MAX_BIPS`. Lowering
+;; it does not change the rate of a cycle that `claim-rewards` already pulled.
 
 (impl-trait 'ST000000000000000000002AMW42H.pox-5.signer-manager-trait)
 (use-trait signer-manager-trait 'ST000000000000000000002AMW42H.pox-5.signer-manager-trait)
 
 ;; A staker tried to claim rewards, but they had none available
 (define-constant ERR_NO_CLAIMABLE_REWARDS (err u1001))
-;; Attempted to call an admin function
+;; A non-admin attempted to call an admin function
 (define-constant ERR_UNAUTHORIZED_ADMIN (err u1002))
 ;; the calldata provided when staking was invalid
 (define-constant ERR_INVALID_CALLDATA (err u1003))
-;; The pox-addr provided as calldata isn't valid
+;; The pox-addr of a payout config isn't valid
 (define-constant ERR_INVALID_POX_ADDR (err u1004))
 ;; The fees provided when updating fees is invalid
 (define-constant ERR_INVALID_FEES_BIPS (err u1005))
 ;; A pox-5 callback (validate-stake!) was invoked by a
 ;; principal other than the pox-5 contract.
-;; A staker-only function called through another contract also uses this error.
+;; A staker-only or admin function called through another contract also uses
+;; this error.
 (define-constant ERR_UNAUTHORIZED_CALLER (err u1006))
 ;; Attempted to withdraw more fees than have accrued.
 (define-constant ERR_INSUFFICIENT_FEES (err u1007))
@@ -58,12 +61,21 @@
 (define-constant ERR_LAST_ADMIN (err u1018))
 ;; A payout config set both `l1-withdrawal` and `sbtc-recipient`.
 (define-constant ERR_INVALID_PAYOUT_CONFIG (err u1019))
+;; The staker has rewards in pox-5, but the cycle's reserve does not cover
+;; them. More may need to be pulled with `claim-rewards`.
+(define-constant ERR_INSUFFICIENT_RESERVE (err u1020))
+;; `update-admin` would not change the admin's status.
+(define-constant ERR_ADMIN_UNCHANGED (err u1021))
+;; A payout or fee recipient is from another network, or is this contract.
+(define-constant ERR_INVALID_RECIPIENT (err u1022))
+;; `register-self` was given a signer manager other than this contract.
+(define-constant ERR_INVALID_SIGNER_MANAGER (err u1023))
 
 (define-constant DUST_LIMIT u546)
 
 (define-constant MAX_BIPS u10000)
 
-;; default to allowing deployer to register as a pool
+;; The deployer is the first admin.
 (define-map admins
     principal
     bool
@@ -76,7 +88,8 @@
 ;; Fees taken, in basis points, from rewards
 (define-data-var fees-bips uint u0)
 
-;; Cap on `fees-bips`. It can only be lowered, so stakers can rely on it.
+;; Cap on `fees-bips`. Admins can only lower it. It does not change a rate that
+;; `claim-rewards` already fixed in `fee-bips-for-cycle`.
 (define-data-var max-fees-bips uint MAX_BIPS)
 
 ;; Amount of earned fees that are held by the contract.
@@ -118,10 +131,12 @@
 ;; `withdrawal-requests`. Incremented when a withdrawal is initiated in
 ;; `payout` and decremented when the request is settled
 ;; (`reclaim-failed-withdrawal` for rejected, `settle-accepted-withdrawal` for
-;; accepted). This is staker-owed sBTC that has either left the contract balance
-;; into the sBTC withdrawal system (pending) or been returned to the balance but
-;; not yet paid out (rejected). `sweep-fee-refunds` subtracts it so an admin can
-;; never sweep funds owed to a staker -- see the note on that function.
+;; accepted). It includes the sBTC of three types of request:
+;; - pending: sBTC locks it, but sBTC's `get-balance` still counts it.
+;; - rejected: sBTC returned it to this contract, but it is not paid out yet.
+;; - accepted: sBTC paid it out, but no one has settled the request yet.
+;; `sweep-fee-refunds` subtracts it so an admin can never sweep funds owed to a
+;; staker. See the note on that function.
 (define-data-var withdrawal-liability uint u0)
 
 ;; sBTC pulled into this contract by `claim-rewards` that has not yet been
@@ -154,10 +169,12 @@
 )
 (define-data-var token-uri (optional (string-utf8 256)) none)
 
-;; Callback function from a `stake` transaction.
+;; Callback from pox-5's `stake`, `stake-update`, `register-for-bond` and
+;; `update-bond-registration`.
 ;;
 ;; If `signer-calldata` is provided, then it must be a payout config. If provided,
-;; the config is saved for the user. Without calldata, the stored config is deleted.
+;; the config is saved for the staker. Without calldata, the stored config does
+;; not change.
 (define-public (validate-stake!
         (staker principal)
         ;; #[allow(unused_binding)]
@@ -178,11 +195,18 @@
             ERR_NOT_ALLOWLISTED
         )
         (match signer-calldata
-            calldata (let ((config (try! (parse-payout-config calldata))))
+            calldata
+            (let ((config (try! (parse-payout-config calldata))))
                 (try! (check-payout-config config))
+                (print {
+                    topic: "set-payout-config",
+                    staker: staker,
+                    config: config,
+                })
                 (ok (map-set payout-configs staker config))
             )
-            (ok (map-delete payout-configs staker))
+            ;; Omitting calldata leaves the staker's payout config unchanged.
+            (ok true)
         )
     )
 )
@@ -197,14 +221,26 @@
         (bond-periods (list 6 uint))
         (reward-cycle uint)
     )
-    (let ((result (try! (contract-call? 'ST000000000000000000002AMW42H.pox-5 claim-rewards
-            bond-periods reward-cycle
-        ))))
+    (let (
+            (result (try! (contract-call? 'ST000000000000000000002AMW42H.pox-5 claim-rewards
+                bond-periods reward-cycle
+            )))
+            (total-rewards (get total-rewards result))
+        )
         ;; The sBTC just pulled in is owed to this signer's stakers until each
         ;; settles via `settle-staker-rewards`; reserve it so it is not sweepable.
         (reserve-rewards reward-cycle none (get earned (get stx-rewards result)))
         (fold reserve-bond-rewards (get bond-rewards result) reward-cycle)
+        (var-set unclaimed-staker-rewards
+            (+ (var-get unclaimed-staker-rewards) total-rewards)
+        )
         (map-insert fee-bips-for-cycle reward-cycle (var-get fees-bips))
+        (print {
+            topic: "claim-rewards",
+            reward-cycle: reward-cycle,
+            fee-bips: (get-fee-bips-for-cycle reward-cycle),
+            total-rewards: total-rewards,
+        })
         (ok result)
     )
 )
@@ -281,7 +317,7 @@
                         ))
                 )
             )
-            ERR_NO_CLAIMABLE_REWARDS
+            ERR_INSUFFICIENT_RESERVE
         )
         (map-set unclaimed-staker-rewards-for-cycle key (- reserve amount))
         (var-set unclaimed-staker-rewards
@@ -295,6 +331,7 @@
             reward-cycle: reward-cycle,
             bond-index: bond-index,
             amount-sats: amount,
+            fee-sats: fee,
         })
         (ok {
             gross: amount,
@@ -306,7 +343,7 @@
 ;; Pay the full pending balance to the staker's configured destination.
 (define-public (payout (staker principal))
     (let (
-            (amount (get-pending-payout staker))
+            (amount (try! (debit-pending staker)))
             (config (default-to {
                 l1-withdrawal: none,
                 sbtc-recipient: none,
@@ -314,7 +351,6 @@
                 (map-get? payout-configs staker)
             ))
         )
-        (try! (debit-pending staker amount))
         (let ((withdrawal-request (match (get l1-withdrawal config)
                 l1 (some (try! (initiate-withdrawal staker amount l1)))
                 (begin
@@ -329,6 +365,7 @@
                 staker: staker,
                 amount-sats: amount,
                 withdrawal-request: withdrawal-request,
+                config: config,
             })
             (ok {
                 amount: amount,
@@ -339,16 +376,24 @@
 )
 
 ;; Trigger a claim of rewards for a given staker.
-;; Anyone can call this function, and it will pay rewards using the
-;; staker's payout config.
+;; Anyone can call this function. It settles the staker's rewards for the
+;; cycle, then pays out the staker's whole pending balance with their payout
+;; config.
 ;;
 ;; If the staker has an L1 payout config, then rewards are withdrawn through
-;; sBTC to their Bitcoin address. Otherwise, the staker receives sBTC.
+;; sBTC to their Bitcoin address. Otherwise, the staker receives sBTC, or their
+;; `sbtc-recipient` receives it if set.
 ;;
-;; Returns `{ earned, withdrawal-request }` where `earned` is the net
-;; amount paid from the staker's accumulated pending balance after
-;; signer-manager fees and `withdrawal-request` is `(some id)` when an L1 sBTC
-;; withdrawal was initiated, or `none` for a direct sBTC payout.
+;; With an L1 payout config, the call fails and nothing is settled when:
+;; - the pending balance is `l1-fee + DUST_LIMIT` or less, or
+;; - the caller is not the staker and the pending balance is less than
+;;   `min-claim`.
+;;
+;; Returns `{ earned, withdrawal-request }`. `earned` is the whole pending
+;; balance paid out. It can include earlier settlements and reclaimed
+;; withdrawals. For an L1 payout, the Bitcoin withdrawal is `earned - l1-fee`.
+;; `withdrawal-request` is `(some id)` when an L1 sBTC withdrawal was
+;; initiated, or `none` for a direct sBTC payout.
 (define-public (claim-staker-rewards
         (staker principal)
         (reward-cycle uint)
@@ -378,7 +423,7 @@
         (sbtc-recipient (optional principal))
     )
     (begin
-        (try! (authorize-staker))
+        (try! (authorize-direct-caller))
         (let ((config {
                 l1-withdrawal: l1-withdrawal,
                 sbtc-recipient: sbtc-recipient,
@@ -396,7 +441,7 @@
 
 (define-public (clear-payout-config)
     (begin
-        (try! (authorize-staker))
+        (try! (authorize-direct-caller))
         (print {
             topic: "clear-payout-config",
             staker: tx-sender,
@@ -443,13 +488,13 @@
         (map-delete withdrawal-requests request-id)
         ;; Request is settled: drop it from the outstanding staker liability.
         (var-set withdrawal-liability (- (var-get withdrawal-liability) refund))
+        (credit-pending staker refund)
         (print {
             topic: "reclaim-failed-withdrawal",
             request-id: request-id,
             staker: staker,
             amount-sats: refund,
         })
-        (credit-pending staker refund)
         (ok true)
     )
 )
@@ -526,44 +571,35 @@
             (count (var-get admin-count))
         )
         (try! (authorize-admin))
-        (asserts!
-            (or
-                enabled
-                (not was-enabled)
-                (> count u1)
-            )
-            ERR_LAST_ADMIN
-        )
+        (asserts! (not (is-eq enabled was-enabled)) ERR_ADMIN_UNCHANGED)
+        (asserts! (or enabled (> count u1)) ERR_LAST_ADMIN)
+        (var-set admin-count
+            (if enabled
+                (+ count u1)
+                (- count u1)
+            ))
+        (map-set admins admin enabled)
         (print {
             topic: "update-admin",
             admin: admin,
             enabled: enabled,
         })
-        (var-set admin-count
-            (if (is-eq enabled was-enabled)
-                count
-                (if enabled
-                    (+ count u1)
-                    (- count u1)
-                )
-            ))
-        (map-set admins admin enabled)
         (ok admin)
     )
 )
 
 ;; Update the fees taken from rewards
 (define-public (update-fees (new-fees uint))
-    (begin
+    (let ((old-fees (var-get fees-bips)))
         (try! (authorize-admin))
         (asserts! (< new-fees MAX_BIPS) ERR_INVALID_FEES_BIPS)
         (asserts! (<= new-fees (var-get max-fees-bips)) ERR_FEES_ABOVE_MAX)
+        (var-set fees-bips new-fees)
         (print {
             topic: "update-fees",
-            old-fees: (var-get fees-bips),
+            old-fees: old-fees,
             new-fees: new-fees,
         })
-        (var-set fees-bips new-fees)
         (ok true)
     )
 )
@@ -571,20 +607,24 @@
 ;; Permanently cap the fee rate. The cap can only be lowered, and not below
 ;; the current fee rate.
 (define-public (set-max-fees (new-max uint))
-    (begin
+    (let ((old-max (var-get max-fees-bips)))
         (try! (authorize-admin))
-        (asserts! (<= new-max (var-get max-fees-bips)) ERR_MAX_FEES_INCREASE)
+        (asserts! (<= new-max old-max) ERR_MAX_FEES_INCREASE)
         (asserts! (>= new-max (var-get fees-bips)) ERR_FEES_ABOVE_MAX)
+        (var-set max-fees-bips new-max)
         (print {
             topic: "set-max-fees",
-            old-max: (var-get max-fees-bips),
+            old-max: old-max,
             new-max: new-max,
         })
-        (var-set max-fees-bips new-max)
         (ok true)
     )
 )
 
+;; Enable or disable allowlist functionality.
+;; Note that enabling the allowlist does not unstake existing
+;; stakers, but it will prevent existing stakers from extending
+;; or updating their stake.
 (define-public (set-use-allowlist (enabled bool))
     (begin
         (try! (authorize-admin))
@@ -629,21 +669,15 @@
     )
     (let ((fees (var-get earned-fees)))
         (try! (authorize-admin))
+        (try! (check-valid-recipient recipient))
         (asserts! (<= amount fees) ERR_INSUFFICIENT_FEES)
+        (var-set earned-fees (- fees amount))
+        (try! (transfer-sbtc amount recipient))
         (print {
             topic: "withdraw-fees",
             amount-sats: amount,
             recipient: recipient,
         })
-        (var-set earned-fees (- fees amount))
-        (try! (as-contract?
-            ((with-ft 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                "sbtc-token" amount
-            ))
-            (try! (contract-call? 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                transfer amount tx-sender recipient none
-            ))
-        ))
         (ok amount)
     )
 )
@@ -665,11 +699,11 @@
 ;; refund stays untouchable, whether or not anyone has called
 ;; `reclaim-failed-withdrawal` yet.
 ;;
-;; The flip side: while a withdrawal is pending, or accepted but not yet retired
-;; via `settle-accepted-withdrawal`, its full `amount + max-fee` suppresses the
-;; sweepable amount. To recover the accept-case fee dust an admin must first
-;; `settle-accepted-withdrawal` the accepted requests (and wait for any pending
-;; ones to finalize).
+;; A pending withdrawal's `amount + max-fee` is locked, but sBTC's `get-balance`
+;; still counts it. Thus it cancels its own liability and does not change the
+;; sweepable amount. An accepted request decreases the sweepable amount until
+;; someone calls `settle-accepted-withdrawal`, which anyone can call. To recover
+;; the fee dust of accepted requests, settle them first.
 (define-public (sweep-fee-refunds (recipient principal))
     (let (
             (balance (unwrap-panic (contract-call? 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
@@ -682,20 +716,14 @@
             ))
         )
         (try! (authorize-admin))
+        (try! (check-valid-recipient recipient))
         (asserts! (> sweepable u0) ERR_NO_REFUNDS)
+        (try! (transfer-sbtc sweepable recipient))
         (print {
             topic: "sweep-fee-refunds",
             amount-sats: sweepable,
             recipient: recipient,
         })
-        (try! (as-contract?
-            ((with-ft 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                "sbtc-token" sweepable
-            ))
-            (try! (contract-call? 'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-token
-                transfer sweepable tx-sender recipient none
-            ))
-        ))
         (ok sweepable)
     )
 )
@@ -710,6 +738,9 @@
     )
     (begin
         (try! (authorize-admin))
+        (asserts! (is-eq (contract-of signer-manager) current-contract)
+            ERR_INVALID_SIGNER_MANAGER
+        )
         (try! (contract-call? 'ST000000000000000000002AMW42H.pox-5 grant-signer-key
             signer-key current-contract auth-id signer-sig
         ))
@@ -720,9 +751,10 @@
 )
 
 (define-private (authorize-admin)
-    (ok (asserts! (and (is-eq contract-caller tx-sender) (is-admin tx-sender))
-        ERR_UNAUTHORIZED_ADMIN
-    ))
+    (begin
+        (asserts! (is-eq contract-caller tx-sender) ERR_UNAUTHORIZED_CALLER)
+        (ok (asserts! (is-admin tx-sender) ERR_UNAUTHORIZED_ADMIN))
+    )
 )
 
 ;; Ensure that the immediate caller is the pox-5 contract. The trait callbacks
@@ -743,7 +775,8 @@
     (var-get admin-count)
 )
 
-(define-private (authorize-staker)
+;; The caller signed the transaction directly, not through another contract.
+(define-private (authorize-direct-caller)
     (ok (asserts! (is-eq contract-caller tx-sender) ERR_UNAUTHORIZED_CALLER))
 )
 
@@ -760,9 +793,6 @@
             (+ (default-to u0 (map-get? unclaimed-staker-rewards-for-cycle key))
                 amount
             ))
-        (var-set unclaimed-staker-rewards
-            (+ (var-get unclaimed-staker-rewards) amount)
-        )
     )
 )
 
@@ -792,16 +822,13 @@
     )
 )
 
-(define-private (debit-pending
-        (staker principal)
-        (amount uint)
-    )
-    (let ((pending (get-pending-payout staker)))
-        (asserts! (and (> amount u0) (<= amount pending))
-            ERR_INSUFFICIENT_PENDING
-        )
-        (map-set pending-payouts staker (- pending amount))
-        (ok (var-set total-pending (- (var-get total-pending) amount)))
+;; Zero the staker's whole pending balance and return it.
+(define-private (debit-pending (staker principal))
+    (let ((amount (get-pending-payout staker)))
+        (asserts! (> amount u0) ERR_INSUFFICIENT_PENDING)
+        (map-delete pending-payouts staker)
+        (var-set total-pending (- (var-get total-pending) amount))
+        (ok amount)
     )
 )
 
@@ -820,7 +847,9 @@
         })
     )
     (let ((l1-fee (get l1-fee l1)))
-        (asserts! (> amount (+ l1-fee DUST_LIMIT)) ERR_BELOW_DUST_LIMIT)
+        (asserts! (and (> amount l1-fee) (> (- amount l1-fee) DUST_LIMIT))
+            ERR_BELOW_DUST_LIMIT
+        )
         (asserts!
             (or (is-eq contract-caller staker) (>= amount (get min-claim l1)))
             ERR_BELOW_MIN_CLAIM
@@ -923,8 +952,20 @@
             )
             (check-pox-addr (get pox-addr l1))
         )
-        (ok true)
+        (match (get sbtc-recipient config)
+            recipient (check-valid-recipient recipient)
+            (ok true)
+        )
     )
+)
+
+;; sBTC sent to a principal from another network can never move again, and a
+;; transfer from this contract to itself fails.
+(define-read-only (check-valid-recipient (recipient principal))
+    (ok (asserts!
+        (and (is-standard recipient) (not (is-eq recipient current-contract)))
+        ERR_INVALID_RECIPIENT
+    ))
 )
 
 (define-read-only (get-payout-config (staker principal))
@@ -972,10 +1013,13 @@
     hashbytes: (buff 32),
 }))
     (ok (asserts!
-        (is-ok (contract-call?
-            'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-withdrawal
-            validate-recipient pox-addr
-        ))
+        (and
+            (is-eq (len (get version pox-addr)) u1)
+            (is-ok (contract-call?
+                'SM3VDXK3WZZSA84XXFKAFAF15NNZX32CTSG82JFQ4.sbtc-withdrawal
+                validate-recipient pox-addr
+            ))
+        )
         ERR_INVALID_POX_ADDR
     ))
 )

@@ -5,4 +5,5 @@
   },
   "rust-analyzer.rustfmt.extraArgs": ["+nightly"],
   "files.eol": "\n",
+  "biome.enabled": false
 }
