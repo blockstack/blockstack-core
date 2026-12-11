@@ -1,0 +1,1 @@
+Added p2p tests in which a scripted remote peer misbehaves on purpose (pushes blocks without valid signer signatures, sends requests before or without a valid handshake, asks for inventories of unknown or unaligned sortitions, and floods requests), checking that the node refuses, disconnects, or keeps the peer as intended and keeps serving honest peers.
