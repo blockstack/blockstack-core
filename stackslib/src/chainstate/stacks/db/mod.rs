@@ -576,8 +576,8 @@ impl<'a, 'b> ClarityTx<'a, 'b> {
     }
 
     /// Complete proposal execution and return its cost, discarding speculative state.
-    pub fn finish_block_proposal(self) -> Result<ExecutionCost, ClarityError> {
-        Ok(self.block.finish_block_proposal()?.get_total())
+    pub fn finish_block_proposal(self) -> ExecutionCost {
+        self.block.finish_block_proposal().get_total()
     }
 
     pub fn commit_to_block(self, consensus_hash: &ConsensusHash, block_hash: &BlockHeaderHash) {

@@ -463,18 +463,6 @@ impl ClarityMarfStoreTransaction for PersistentWritableMarfStore<'_> {
         Ok(())
     }
 
-    /// Discard a speculative proposal trie while committing its side-store values.
-    fn finish_block_proposal(mut self) -> Result<(), VmExecutionError> {
-        if let Err(error) = self.drop_metadata_for_trie(&self.chain_tip.clone()) {
-            self.marf.drop_current();
-            return Err(error);
-        }
-
-        self.marf
-            .discard_trie_and_commit()
-            .map_err(|e| VmInternalError::MarfFailure(e.to_string()).into())
-    }
-
     /// Commit the outstanding trie to unconfirmed state, so subsequent read I/O can be performed
     /// on it (such as servicing RPC requests).  This commits this transaction and drops this MARF
     /// store
@@ -1072,8 +1060,6 @@ pub trait BoxedClarityMarfStoreTransaction {
         self: Box<Self>,
         target: &StacksBlockId,
     ) -> Result<(), VmExecutionError>;
-    /// Finish a proposal through the consuming store interface.
-    fn boxed_finish_block_proposal(self: Box<Self>) -> Result<(), VmExecutionError>;
     fn boxed_commit_unconfirmed(self: Box<Self>);
 
     #[cfg(test)]
@@ -1094,10 +1080,6 @@ impl<T: ClarityMarfStoreTransaction> BoxedClarityMarfStoreTransaction for T {
         target: &StacksBlockId,
     ) -> Result<(), VmExecutionError> {
         <Self as ClarityMarfStoreTransaction>::commit_to_processed_block(*self, target)
-    }
-
-    fn boxed_finish_block_proposal(self: Box<Self>) -> Result<(), VmExecutionError> {
-        <Self as ClarityMarfStoreTransaction>::finish_block_proposal(*self)
     }
 
     fn boxed_commit_unconfirmed(self: Box<Self>) {
@@ -1132,10 +1114,6 @@ impl<'a> ClarityMarfStoreTransaction for Box<dyn WritableMarfStore + 'a> {
     }
     fn commit_to_processed_block(self, target: &StacksBlockId) -> Result<(), VmExecutionError> {
         BoxedClarityMarfStoreTransaction::boxed_commit_to_processed_block(self, target)
-    }
-
-    fn finish_block_proposal(self) -> Result<(), VmExecutionError> {
-        BoxedClarityMarfStoreTransaction::boxed_finish_block_proposal(self)
     }
 
     fn commit_unconfirmed(self) {

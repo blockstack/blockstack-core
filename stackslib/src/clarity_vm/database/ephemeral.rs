@@ -138,17 +138,6 @@ impl ClarityMarfStoreTransaction for EphemeralMarfStore<'_> {
         Ok(())
     }
 
-    /// Finish speculative execution without saving a trie; all writes remain ephemeral.
-    fn finish_block_proposal(mut self) -> Result<(), VmExecutionError> {
-        if let Some(tip) = self.ephemeral_marf.get_open_chain_tip().cloned() {
-            self.drop_metadata_for_trie(&tip)?;
-        }
-
-        self.ephemeral_marf
-            .discard_trie_and_commit()
-            .map_err(|e| VmInternalError::MarfFailure(e.to_string()).into())
-    }
-
     /// "Commit" unconfirmed data to the ephemeral MARF as if it were to be written to unconfiremd
     /// state, and consume this instance.  This is effectively a no-op since nothing will be
     /// written to disk, and all written data will be dropped.  However, we go through the motions

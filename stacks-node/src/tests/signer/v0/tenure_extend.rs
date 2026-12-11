@@ -1128,7 +1128,7 @@ fn sip034_tenure_extend_proposal(allow: bool, extend_types: &[TenureChangeCause]
                 )
                 .unwrap();
             let block = builder.mine_nakamoto_block(&mut tenure_tx, burn_chain_height);
-            let _ = builder.tenure_finish(tenure_tx).unwrap();
+            let _ = builder.tenure_finish(tenure_tx);
             block
         };
 

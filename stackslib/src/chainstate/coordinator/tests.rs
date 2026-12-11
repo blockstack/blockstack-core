@@ -674,7 +674,7 @@ fn make_genesis_block_with_recipients(
         .unwrap();
 
     let block = builder.mine_anchored_block(&mut epoch_tx);
-    builder.epoch_finish(epoch_tx).unwrap();
+    builder.epoch_finish(epoch_tx);
 
     let commit_outs = if let Some(recipients) = recipients {
         let mut commit_outs = recipients
@@ -930,7 +930,7 @@ fn make_stacks_block_with_input(
     }
 
     let block = builder.mine_anchored_block(&mut epoch_tx);
-    builder.epoch_finish(epoch_tx).unwrap();
+    builder.epoch_finish(epoch_tx);
 
     let commit_outs = if let Some(recipients) = recipients {
         let mut commit_outs = recipients

@@ -1,0 +1,1 @@
+Clarity side-storage values written while mining or validating a block proposal are no longer persisted in the MARF database. A block is executed again when it is appended, which writes the values it needs.

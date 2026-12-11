@@ -797,7 +797,7 @@ impl NakamotoBlockProposal {
         // version in its computation.
         block.header.version = self.block.header.version;
         let size = builder.get_bytes_so_far();
-        let cost = builder.tenure_finish(tenure_tx)?;
+        let cost = builder.tenure_finish(tenure_tx);
 
         // Clone signatures from block proposal
         // These have already been validated by `validate_nakamoto_block_burnchain()``
