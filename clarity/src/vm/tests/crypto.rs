@@ -16,6 +16,7 @@ use clarity_types::types::MAX_VALUE_SIZE;
 use pinny::tag;
 use proptest::collection::vec;
 use proptest::prelude::*;
+use rstest::rstest;
 use stacks_common::types::chainstate::{StacksPrivateKey, StacksPublicKey};
 use stacks_common::types::{PrivateKey, PublicKey, StacksEpochId};
 use stacks_common::util::ed25519::{self, Ed25519PrivateKey, Ed25519PublicKey, MessageSignature};
@@ -1927,4 +1928,103 @@ proptest! {
 
         prop_assert_eq!(Value::Bool(true), result);
     }
+}
+
+const MALFORMED_SIG_MESSAGE: &str =
+    "0xde5b9eb9e7c5592930eb2e30a01369c36586d872082ed8181ee83d2a0ec20f04";
+const MALFORMED_SIG_PUBKEY: &str =
+    "0x03adb8de4bfb65db2cfd6120d55c6526ae9c52e675db7e47308636534ba7786110";
+
+fn malformed_signature(len: usize, recovery_id: Option<u8>) -> String {
+    let mut bytes = vec![0x11; len];
+    bytes.extend(recovery_id);
+    buff_literal(&bytes)
+}
+
+fn execute_in_epoch(program: &str, epoch: StacksEpochId) -> Value {
+    execute_with_parameters(
+        program,
+        ClarityVersion::default_for_epoch(epoch),
+        epoch,
+        false,
+    )
+    .expect("execution should succeed")
+    .expect("should return a value")
+}
+
+/// A malformed signature makes the verify functions return `false`. From Epoch 4.2 they
+/// still evaluate the `public-key` argument first, so its side effects happen.
+#[rstest]
+#[case::secp256k1_short("secp256k1-verify", malformed_signature(63, None))]
+#[case::secp256k1_bad_recovery_id("secp256k1-verify", malformed_signature(64, Some(4)))]
+#[case::secp256r1_short("secp256r1-verify", malformed_signature(63, None))]
+fn test_verify_public_key_side_effects_on_malformed_signature(
+    #[case] function: &str,
+    #[case] signature: String,
+    #[values(StacksEpochId::Epoch41, StacksEpochId::Epoch42)] epoch: StacksEpochId,
+) {
+    let expected_hits = if epoch >= StacksEpochId::Epoch42 {
+        1
+    } else {
+        0
+    };
+    let program = format!(
+        "(define-data-var hits uint u0)
+         (define-private (counted-key)
+           (begin (var-set hits (+ (var-get hits) u1)) {MALFORMED_SIG_PUBKEY}))
+         (if ({function} {MALFORMED_SIG_MESSAGE} {signature} (counted-key))
+           u1000
+           (var-get hits))"
+    );
+    assert_eq!(
+        Value::UInt(expected_hits),
+        execute_in_epoch(&program, epoch)
+    );
+}
+
+/// From Epoch 4.2, an early exit inside the `public-key` argument runs even when the
+/// signature is malformed.
+#[rstest]
+#[case::secp256k1_short("secp256k1-verify", "(buff 65)", malformed_signature(63, None))]
+#[case::secp256k1_bad_recovery_id(
+    "secp256k1-verify",
+    "(buff 65)",
+    malformed_signature(64, Some(4))
+)]
+#[case::secp256r1_short("secp256r1-verify", "(buff 64)", malformed_signature(63, None))]
+fn test_verify_public_key_early_exit_on_malformed_signature(
+    #[case] function: &str,
+    #[case] signature_type: &str,
+    #[case] signature: String,
+    #[values(StacksEpochId::Epoch41, StacksEpochId::Epoch42)] epoch: StacksEpochId,
+) {
+    let program = format!(
+        "(define-map keys principal (buff 33))
+         (define-private (check (sig {signature_type}))
+           (ok ({function} {MALFORMED_SIG_MESSAGE} sig
+             (unwrap! (map-get? keys tx-sender) (err u404)))))
+         (check {signature})"
+    );
+    let expected = if epoch >= StacksEpochId::Epoch42 {
+        Value::err_uint(404)
+    } else {
+        Value::okay(Value::Bool(false)).expect("valid response")
+    };
+    assert_eq!(expected, execute_in_epoch(&program, epoch));
+}
+
+/// The result for a malformed signature stays `false` in every epoch, even with a public
+/// key of the wrong length, so only the evaluation of the argument changes.
+#[rstest]
+#[case::secp256k1_short("secp256k1-verify", malformed_signature(63, None))]
+#[case::secp256k1_bad_recovery_id("secp256k1-verify", malformed_signature(64, Some(4)))]
+#[case::secp256r1_short("secp256r1-verify", malformed_signature(63, None))]
+fn test_verify_malformed_signature_with_short_public_key_returns_false(
+    #[case] function: &str,
+    #[case] signature: String,
+    #[values(StacksEpochId::Epoch41, StacksEpochId::Epoch42)] epoch: StacksEpochId,
+) {
+    let short_pubkey = buff_literal(&[0x02; 32]);
+    let program = format!("({function} {MALFORMED_SIG_MESSAGE} {signature} {short_pubkey})");
+    assert_eq!(Value::Bool(false), execute_in_epoch(&program, epoch));
 }
