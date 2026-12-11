@@ -61,7 +61,7 @@ impl fmt::Debug for MemoryNetwork {
         let inner = self.lock();
         f.debug_struct("MemoryNetwork")
             .field("listeners", &inner.listeners.keys().collect::<Vec<_>>())
-            .field("links", &inner.links)
+            .field("down_links", &inner.down_links)
             .finish()
     }
 }
@@ -70,8 +70,8 @@ impl fmt::Debug for MemoryNetwork {
 struct NetworkInner {
     /// Bound peers, by port
     listeners: HashMap<u16, Arc<Endpoint>>,
-    /// Links that are not `Link::Up`, by pair of ports (lowest first)
-    links: HashMap<(u16, u16), Link>,
+    /// The pairs of ports (lowest first) whose link is `Link::Down`
+    down_links: HashSet<(u16, u16)>,
     /// Every connection made so far, so `disconnect()` can find them
     pipes: Vec<Weak<Mutex<Pipe>>>,
     next_listen_port: u16,
@@ -114,20 +114,19 @@ impl MemoryNetwork {
     pub fn set_link(&self, a: u16, b: u16, link: Link) {
         let mut inner = self.lock();
         let key = Self::link_key(a, b);
-        if link == Link::Up {
-            inner.links.remove(&key);
-        } else {
-            inner.links.insert(key, link);
-        }
+        match link {
+            Link::Up => inner.down_links.remove(&key),
+            Link::Down => inner.down_links.insert(key),
+        };
     }
 
     /// The link between the peers bound to ports `a` and `b`.
     pub fn link(&self, a: u16, b: u16) -> Link {
-        self.lock()
-            .links
-            .get(&Self::link_key(a, b))
-            .copied()
-            .unwrap_or(Link::Up)
+        if self.lock().down_links.contains(&Self::link_key(a, b)) {
+            Link::Down
+        } else {
+            Link::Up
+        }
     }
 
     /// Close every open connection between the peers bound to ports `a` and `b`, as if each had
@@ -142,14 +141,16 @@ impl MemoryNetwork {
         let mut closed = 0;
         for pipe in pipes {
             let to_notify = {
-                let mut pipe = pipe.lock().expect("BUG: pipe lock poisoned");
-                let [ref e0, ref e1] = pipe.ends;
-                if Self::link_key(e0.node, e1.node) != key || (e0.closed && e1.closed) {
+                let mut guard = pipe.lock().expect("BUG: pipe lock poisoned");
+                let pipe = &mut *guard;
+                if Self::link_key(pipe.dialer.node, pipe.listener.node) != key
+                    || (pipe.dialer.closed && pipe.listener.closed)
+                {
                     continue;
                 }
                 closed += 1;
-                pipe.ends
-                    .iter_mut()
+                [&mut pipe.dialer, &mut pipe.listener]
+                    .into_iter()
                     .filter_map(|end| {
                         end.closed = true;
                         end.owner.take()
@@ -187,21 +188,20 @@ impl MemoryNetwork {
         self.lock().listeners.remove(&port);
     }
 
-    /// Open a connection from the peer bound to `from_port` to `to`.
+    /// Open a connection from the peer bound to `from_port` to the one bound to `to_port`.
     /// Returns the pipe, or `None` if the connection is refused.
     fn connect(
         &self,
         from_port: u16,
-        to: &SocketAddr,
+        to_port: u16,
         dialer: (Weak<Endpoint>, usize),
     ) -> Option<Arc<Mutex<Pipe>>> {
         let (listener, remote_addr, pipe) = {
             let mut inner = self.lock();
-            let listener = inner.listeners.get(&to.port())?.clone();
+            let listener = inner.listeners.get(&to_port)?.clone();
             if inner
-                .links
-                .get(&Self::link_key(from_port, to.port()))
-                .is_some_and(|link| *link == Link::Down)
+                .down_links
+                .contains(&Self::link_key(from_port, to_port))
             {
                 return None;
             }
@@ -210,10 +210,8 @@ impl MemoryNetwork {
             let remote_addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), ephemeral_port);
 
             let pipe = Arc::new(Mutex::new(Pipe {
-                ends: [
-                    PipeEnd::new(from_port, Some(dialer)),
-                    PipeEnd::new(to.port(), None),
-                ],
+                dialer: PipeEnd::new(from_port, Some(dialer)),
+                listener: PipeEnd::new(to_port, None),
             }));
             inner.pipes.push(Arc::downgrade(&pipe));
             (listener, remote_addr, pipe)
@@ -224,6 +222,24 @@ impl MemoryNetwork {
             remote_addr,
         });
         Some(pipe)
+    }
+}
+
+/// Which end of a pipe a stream holds
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Side {
+    /// The end of the peer that opened the connection
+    Dialer,
+    /// The end of the peer that accepted it
+    Listener,
+}
+
+impl Side {
+    fn other(self) -> Self {
+        match self {
+            Self::Dialer => Self::Listener,
+            Self::Listener => Self::Dialer,
+        }
     }
 }
 
@@ -252,7 +268,24 @@ impl PipeEnd {
 }
 
 struct Pipe {
-    ends: [PipeEnd; 2],
+    dialer: PipeEnd,
+    listener: PipeEnd,
+}
+
+impl Pipe {
+    fn end(&self, side: Side) -> &PipeEnd {
+        match side {
+            Side::Dialer => &self.dialer,
+            Side::Listener => &self.listener,
+        }
+    }
+
+    fn end_mut(&mut self, side: Side) -> &mut PipeEnd {
+        match side {
+            Side::Dialer => &mut self.dialer,
+            Side::Listener => &mut self.listener,
+        }
+    }
 }
 
 /// An inbound connection waiting to be accepted
@@ -285,8 +318,8 @@ impl Drop for Endpoint {
         for Incoming { pipe, .. } in incoming {
             let dialer = {
                 let mut pipe = pipe.lock().expect("BUG: pipe lock poisoned");
-                pipe.ends[1].closed = true;
-                pipe.ends[0].owner.clone()
+                pipe.listener.closed = true;
+                pipe.dialer.owner.clone()
             };
             if let Some((endpoint, id)) = dialer {
                 Endpoint::notify(&endpoint, id);
@@ -330,7 +363,7 @@ pub struct MemoryStream {
     /// `None` if the connection was refused
     pipe: Option<Arc<Mutex<Pipe>>>,
     /// Which end of the pipe is ours
-    side: usize,
+    side: Side,
 }
 
 impl fmt::Debug for MemoryStream {
@@ -356,8 +389,8 @@ impl Read for MemoryStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let side = self.side;
         let mut pipe = self.pipe()?;
-        let remote_closed = pipe.ends[1 - side].closed;
-        let inbox = &mut pipe.ends[side].inbox;
+        let remote_closed = pipe.end(side.other()).closed;
+        let inbox = &mut pipe.end_mut(side).inbox;
         if inbox.is_empty() {
             if remote_closed || buf.is_empty() {
                 return Ok(0);
@@ -378,23 +411,24 @@ impl Write for MemoryStream {
         let (local_owner, remote_owner) = {
             let (local_node, remote_node) = {
                 let pipe = self.pipe()?;
-                (pipe.ends[side].node, pipe.ends[1 - side].node)
+                (pipe.end(side).node, pipe.end(side.other()).node)
             };
             let link = self.net.link(local_node, remote_node);
 
             let mut pipe = self.pipe()?;
-            if pipe.ends[1 - side].closed {
+            if pipe.end(side.other()).closed {
                 return Err(io::ErrorKind::BrokenPipe.into());
             }
             // Like a TCP socket whose send buffer drained, the writer becomes ready again.
             // Otherwise it would sit in `poll()` until the timeout before writing more.
-            let local_owner = pipe.ends[side].owner.clone();
+            let local_owner = pipe.end(side).owner.clone();
             if link == Link::Down {
                 // lost in the network
                 (local_owner, None)
             } else {
-                pipe.ends[1 - side].inbox.extend(buf);
-                (local_owner, pipe.ends[1 - side].owner.clone())
+                let remote = pipe.end_mut(side.other());
+                remote.inbox.extend(buf);
+                (local_owner, remote.owner.clone())
             }
         };
         for (endpoint, id) in local_owner.into_iter().chain(remote_owner) {
@@ -414,9 +448,10 @@ impl Drop for MemoryStream {
             return;
         };
         let side = self.side;
-        pipe.ends[side].closed = true;
-        pipe.ends[side].owner = None;
-        let remote_owner = pipe.ends[1 - side].owner.clone();
+        let local = pipe.end_mut(side);
+        local.closed = true;
+        local.owner = None;
+        let remote_owner = pipe.end(side.other()).owner.clone();
         drop(pipe);
         if let Some((endpoint, id)) = remote_owner {
             Endpoint::notify(&endpoint, id);
@@ -518,16 +553,21 @@ impl PeerTransport for MemoryTransport {
             return Err(net_error::NotConnected);
         };
         let id = poller.reserve_event_id(waker_event_id)?;
+        // only the port matters: every peer is reachable at any IP address
         let pipe = self
             .net
-            .connect(port, addr, (Arc::downgrade(&self.endpoint), id));
+            .connect(port, addr.port(), (Arc::downgrade(&self.endpoint), id));
+        // A refused connection is not an error here.  Like a non-blocking TCP connect, it is
+        // reported ready, and the refusal shows up as an I/O error (`ConnectionRefused`) on its
+        // stream, as `PeerTransport::connect` documents.  So the p2p network handles it the same
+        // way as a TCP connection that fails.
         if pipe.is_none() {
             debug!("In-memory connection from port {port} to {addr} refused");
         }
         let stream = MemoryStream {
             net: self.net.clone(),
             pipe,
-            side: 0,
+            side: Side::Dialer,
         };
         self.streams.insert(id, Box::new(stream));
         self.addrs.insert(id, *addr);
@@ -569,7 +609,7 @@ impl PeerTransport for MemoryTransport {
             let stream = MemoryStream {
                 net: self.net.clone(),
                 pipe: Some(pipe.clone()),
-                side: 1,
+                side: Side::Listener,
             };
             let id = match self.add_connection(poller, waker_event_id, remote_addr, stream) {
                 Ok(id) => id,
@@ -580,8 +620,12 @@ impl PeerTransport for MemoryTransport {
                 }
             };
             let mut pipe = pipe.lock().expect("BUG: pipe lock poisoned");
-            pipe.ends[1].owner = Some((Arc::downgrade(&self.endpoint), id));
-            if !pipe.ends[1].inbox.is_empty() || pipe.ends[0].closed {
+            pipe.listener.owner = Some((Arc::downgrade(&self.endpoint), id));
+            // Until now, nobody was notified when the dialer wrote to or closed the connection,
+            // since it had no owner on our side.  So report it ready if either happened: it has
+            // bytes to read, or a read returns end-of-stream (`Ok(0)`), which is how the p2p
+            // network learns that the connection is gone and cleans it up.
+            if !pipe.listener.inbox.is_empty() || pipe.dialer.closed {
                 events.ready.push(id);
             }
             events.accepted.push(id);
@@ -835,5 +879,26 @@ mod test {
             io::ErrorKind::BrokenPipe
         );
         a.restore_stream(stream);
+    }
+
+    #[test]
+    fn test_dialer_closes_before_accept() {
+        let net = MemoryNetwork::new();
+        let (mut poller_a, mut a) = bound_transport(&net, 1000);
+        let (mut poller_b, mut b) = bound_transport(&net, 2000);
+        let outbound = a
+            .connect(&mut poller_a, &"127.0.0.1:2000".parse().unwrap())
+            .unwrap();
+        a.close(&mut poller_a, outbound);
+
+        // b accepts the connection with nothing to read, but reports it ready, so the p2p
+        // network reads the end of the stream and cleans it up
+        let events = poll(&mut poller_b, &mut b);
+        let inbound = events.accepted[0];
+        assert_eq!(events.ready, vec![inbound]);
+        let mut stream = b.take_stream(inbound).unwrap();
+        let mut buf = [0u8; 16];
+        assert_eq!(stream.read(&mut buf).unwrap(), 0);
+        b.restore_stream(stream);
     }
 }
