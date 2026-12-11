@@ -166,17 +166,20 @@ pub enum Charge {
     /// The function's price per input byte, times the length of the named
     /// `bytes` or `principal` parameter.
     Input(&'static str),
-    /// The function's price per output byte, times the length of what the
-    /// function produces for the named `buf` parameter, whether or not it
-    /// fits, or times the unsigned value of the named `i32` parameter.
+    /// The function's price per output byte, times the number of bytes the
+    /// function writes to the named `buf` parameter, or times the unsigned
+    /// value of the named `i32` parameter. A `buf` that is too short is
+    /// written nothing, so it is charged nothing: a result `call` keeps
+    /// instead is charged when `result_read` copies it, so each byte copied
+    /// to the module is charged once.
     Output(&'static str),
     /// The price of a storage read, times this number.
     Read(u32),
     /// The price of a storage write, times this number.
     Write(u32),
     /// The price per byte read from storage, times the length of the value
-    /// read into the named `buf`, whether or not it fits. Only next to a
-    /// `Read`.
+    /// read into the named `buf`, whether or not it fits, since the value is
+    /// read either way. Only next to a `Read`.
     ReadBytes(&'static str),
     /// The price per byte written to storage, times the length of the value
     /// written from the named `bytes`. Only next to a `Write`.
