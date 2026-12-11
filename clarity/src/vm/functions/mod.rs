@@ -586,7 +586,7 @@ pub fn lookup_reserved_functions(
             ),
             GetBitcoinTxOutput => Native205(
                 "native_get_bitcoin_tx_output",
-                NativeHandle::DoubleArg(&bitcoin::native_get_bitcoin_tx_output),
+                NativeHandle::MoreArgEnv(&bitcoin::native_get_bitcoin_tx_output),
                 ClarityCostFunction::GetBitcoinTxOutput,
                 &bitcoin::cost_input_get_bitcoin_tx_output,
             ),

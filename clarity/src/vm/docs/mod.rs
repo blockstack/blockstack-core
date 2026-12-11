@@ -1610,7 +1610,9 @@ P2WSH (`0x00 0x20 ...`), P2TR (`0x51 0x20 ...`), P2WPKH (`0x00 0x14 ...`), OP_RE
 (`0x6a ...`), or any other output script.
 
 Returns one of three error codes on failure:
-- `(err u1)` — `tx-bytes` did not deserialize as a Bitcoin transaction.
+- `(err u1)` — `tx-bytes` did not deserialize as a Bitcoin transaction. Starting in Epoch 4.2,
+  this is also returned for a transaction that has no inputs, or that is 64 bytes long without
+  its witness data.
 - `(err u2)` — `vout` is out of range for this transaction.
 - `(err u3)` — the output's `scriptPubKey` exceeds the 1024-byte cap.
 

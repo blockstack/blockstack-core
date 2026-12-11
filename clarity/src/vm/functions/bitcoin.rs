@@ -27,12 +27,21 @@
 // hashes are typically displayed. The returned `txid` is also in internal
 // byte order, ready to feed straight into `verify-merkle-proof`.
 
+use std::io::Cursor;
+
 use clarity_types::ClarityName;
 use stacks_common::deps_common::bitcoin::blockdata::transaction::Transaction;
-use stacks_common::deps_common::bitcoin::network::serialize::deserialize as btc_deserialize;
+use stacks_common::deps_common::bitcoin::network::encodable::ConsensusEncodable;
+use stacks_common::deps_common::bitcoin::network::serialize::{
+    RawEncoder, deserialize as btc_deserialize,
+};
 use stacks_common::deps_common::bitcoin::util::hash::Sha256dHash;
+use stacks_common::types::StacksEpochId;
 
-use crate::vm::errors::{RuntimeCheckErrorKind, VmExecutionError, VmInternalError};
+use crate::vm::contexts::{ExecutionState, InvocationContext};
+use crate::vm::errors::{
+    RuntimeCheckErrorKind, VmExecutionError, VmInternalError, check_argument_count,
+};
 use crate::vm::functions::buff_to_array;
 use crate::vm::types::{BuffData, ListData, SequenceData, TupleData, TypeSignature, Value};
 
@@ -43,6 +52,11 @@ pub(crate) const VERIFY_MERKLE_PROOF_MAX_DEPTH: u32 = 24;
 
 /// Maximum supported `scriptPubKey` size for `(get-bitcoin-tx-output? ...)`.
 pub(crate) const GET_BITCOIN_TX_OUTPUT_MAX_SCRIPT_LEN: usize = 1024;
+
+/// Size, without witness data, that `(get-bitcoin-tx-output? ...)` does not
+/// accept for a transaction from Epoch 4.2, matching Bitcoin's rule against
+/// 64-byte transactions (BIP 53).
+pub(crate) const REJECTED_NON_WITNESS_TX_SIZE: usize = 64;
 
 /// Failure modes of `(get-bitcoin-tx-output? ...)`. Mapped to Clarity `(err
 /// uN)` codes so callers can distinguish "the tx didn't parse" from "the tx
@@ -72,8 +86,21 @@ impl ParseTxError {
 
 /// Parse a Bitcoin transaction (SegWit or non-SegWit) and pluck the output at
 /// `vout`, along with the canonical (non-witness) txid in internal byte order.
-fn parse_tx_output(raw: &[u8], vout: u64) -> Result<(Vec<u8>, u64, [u8; 32]), ParseTxError> {
+///
+/// With `check_structure` set (Epoch 4.2 and later), a transaction with no
+/// inputs, or whose serialization without witness data is
+/// [`REJECTED_NON_WITNESS_TX_SIZE`] bytes, is reported as `InvalidTx`.
+fn parse_tx_output(
+    raw: &[u8],
+    vout: u64,
+    check_structure: bool,
+) -> Result<(Vec<u8>, u64, [u8; 32]), ParseTxError> {
     let tx: Transaction = btc_deserialize(raw).map_err(|_| ParseTxError::InvalidTx)?;
+    if check_structure
+        && (tx.input.is_empty() || non_witness_size(&tx)? == REJECTED_NON_WITNESS_TX_SIZE)
+    {
+        return Err(ParseTxError::InvalidTx);
+    }
     let vout_idx = usize::try_from(vout).map_err(|_| ParseTxError::VoutOutOfRange)?;
     let txout = tx
         .output
@@ -87,6 +114,19 @@ fn parse_tx_output(raw: &[u8], vout: u64) -> Result<(Vec<u8>, u64, [u8; 32]), Pa
     let amount = txout.value;
     let txid = tx.txid().0;
     Ok((script, amount, txid))
+}
+
+/// Size in bytes of `tx` serialized without witness data: the bytes its txid
+/// hashes (see `Transaction::txid`).
+fn non_witness_size(tx: &Transaction) -> Result<usize, ParseTxError> {
+    let mut enc = RawEncoder::new(Cursor::new(Vec::new()));
+    tx.version
+        .consensus_encode(&mut enc)
+        .and_then(|_| tx.input.consensus_encode(&mut enc))
+        .and_then(|_| tx.output.consensus_encode(&mut enc))
+        .and_then(|_| tx.lock_time.consensus_encode(&mut enc))
+        .map_err(|_| ParseTxError::InvalidTx)?;
+    Ok(enc.into_inner().into_inner().len())
 }
 
 /// Canonical Bitcoin merkle-tree depth for a block containing `tx_count`
@@ -293,12 +333,29 @@ pub fn cost_input_get_bitcoin_tx_output(args: &[Value]) -> Result<u64, VmExecuti
 /// `(response { script: (buff 1024), amount: uint, txid: (buff 32) } uint)`,
 /// where the txid is in internal byte order (ready for `verify-merkle-proof`).
 /// On failure, returns one of:
-/// - `(err u1)` — `tx-bytes` did not deserialize as a Bitcoin transaction.
+/// - `(err u1)` — `tx-bytes` did not deserialize as a Bitcoin transaction or,
+///   from Epoch 4.2, the transaction has no inputs or is 64 bytes long without
+///   witness data.
 /// - `(err u2)` — `vout` is out of range for this tx.
 /// - `(err u3)` — the output's `scriptPubKey` exceeds the 1024-byte cap.
 pub fn native_get_bitcoin_tx_output(
+    args: Vec<Value>,
+    exec_state: &mut ExecutionState,
+    _invoke_ctx: &InvocationContext,
+) -> Result<Value, VmExecutionError> {
+    check_argument_count(2, &args)?;
+    let [tx_value, vout_value]: [Value; 2] = args.try_into().map_err(|_| {
+        VmInternalError::Expect("get-bitcoin-tx-output? received wrong arity".into())
+    })?;
+    get_bitcoin_tx_output(tx_value, vout_value, exec_state.epoch())
+}
+
+/// Body of [`native_get_bitcoin_tx_output`] for an already-split argument
+/// list, evaluated under the rules of `epoch`.
+fn get_bitcoin_tx_output(
     tx_value: Value,
     vout_value: Value,
+    epoch: &StacksEpochId,
 ) -> Result<Value, VmExecutionError> {
     let tx_bytes = match &tx_value {
         Value::Sequence(SequenceData::Buffer(BuffData { data })) => data.clone(),
@@ -331,7 +388,7 @@ pub fn native_get_bitcoin_tx_output(
         }
     };
 
-    let result = match parse_tx_output(&tx_bytes, vout_u64) {
+    let result = match parse_tx_output(&tx_bytes, vout_u64, epoch.checks_bitcoin_tx_structure()) {
         Ok((script, amount, txid)) => {
             let tuple = TupleData::from_data(vec![
                 (
@@ -392,7 +449,8 @@ mod tests {
     #[test]
     fn parse_minimal_non_segwit_tx() {
         let raw = hex(SAMPLE_TX_HEX);
-        let (script, amount, _txid) = parse_tx_output(&raw, 0).expect("valid tx should parse");
+        let (script, amount, _txid) =
+            parse_tx_output(&raw, 0, true).expect("valid tx should parse");
         assert_eq!(amount, 1000);
         assert_eq!(script[0], 0x00);
         assert_eq!(script[1], 0x14);
@@ -404,21 +462,24 @@ mod tests {
         let raw = hex(SAMPLE_TX_HEX);
         // For a non-segwit tx the txid preimage equals the raw bytes.
         let expected = Sha256dHash::from_data(&raw).0;
-        let (_, _, txid) = parse_tx_output(&raw, 0).unwrap();
+        let (_, _, txid) = parse_tx_output(&raw, 0, true).unwrap();
         assert_eq!(txid, expected);
     }
 
     #[test]
     fn parse_rejects_out_of_range_vout() {
         let raw = hex(SAMPLE_TX_HEX);
-        assert_eq!(parse_tx_output(&raw, 1), Err(ParseTxError::VoutOutOfRange));
+        assert_eq!(
+            parse_tx_output(&raw, 1, true),
+            Err(ParseTxError::VoutOutOfRange)
+        );
     }
 
     #[test]
     fn parse_rejects_truncated_tx() {
         let raw = hex(SAMPLE_TX_HEX);
         assert_eq!(
-            parse_tx_output(&raw[..raw.len() - 1], 0),
+            parse_tx_output(&raw[..raw.len() - 1], 0, true),
             Err(ParseTxError::InvalidTx),
         );
     }
@@ -442,7 +503,112 @@ mod tests {
         raw.extend(std::iter::repeat_n(0x51u8, 1025)); // 1025 bytes of OP_1
         raw.extend_from_slice(&hex("00000000")); // locktime
 
-        assert_eq!(parse_tx_output(&raw, 0), Err(ParseTxError::ScriptTooLarge),);
+        assert_eq!(
+            parse_tx_output(&raw, 0, true),
+            Err(ParseTxError::ScriptTooLarge),
+        );
+    }
+
+    /// SegWit marker and flag followed by an empty input list and one output.
+    const ZERO_INPUT_SEGWIT_TX_HEX: &str = concat!(
+        "01000000",                                     // version
+        "0001",                                         // marker+flag
+        "00",                                           // n_in
+        "01",                                           // n_out
+        "e803000000000000",                             // amount = 1000
+        "16",                                           // script len = 22
+        "0014aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", // P2WPKH
+        "00000000",                                     // locktime
+    );
+
+    /// Empty input list followed by a zero flag byte, which the decoder reads
+    /// as a transaction with no inputs and no outputs.
+    const ZERO_INPUT_EMPTY_TX_HEX: &str = concat!(
+        "01000000", // version
+        "00",       // n_in
+        "00",       // flag
+        "00000000", // locktime
+    );
+
+    /// A 1-input, 1-output tx whose output script is `script_len` bytes and
+    /// whose only input carries `witness`. Without witness data it serializes
+    /// to `60 + script_len` bytes.
+    fn tx_with_script_len(script_len: usize, witness: Vec<Vec<u8>>) -> Vec<u8> {
+        let tx = Transaction {
+            version: 1,
+            lock_time: 0,
+            input: vec![TxIn {
+                previous_output: OutPoint {
+                    txid: Sha256dHash([0u8; 32]),
+                    vout: 0,
+                },
+                script_sig: Script::from(Vec::<u8>::new()),
+                sequence: 0xffffffff,
+                witness,
+            }],
+            output: vec![TxOut {
+                value: 1000,
+                script_pubkey: Script::from(vec![0x51u8; script_len]),
+            }],
+        };
+        btc_serialize(&tx).expect("serialize tx")
+    }
+
+    #[test]
+    fn non_witness_size_matches_txid_preimage() {
+        // Non-segwit: the whole encoding is hashed for the txid.
+        let raw = hex(SAMPLE_TX_HEX);
+        let tx: Transaction = btc_deserialize(&raw).unwrap();
+        assert_eq!(non_witness_size(&tx), Ok(raw.len()));
+
+        // Segwit: marker, flag and witnesses are not counted.
+        let raw = hex(REAL_SEGWIT_TX_HEX);
+        let tx: Transaction = btc_deserialize(&raw).unwrap();
+        let size = non_witness_size(&tx).unwrap();
+        assert!(size < raw.len());
+        let mut stripped = tx.clone();
+        stripped.input.iter_mut().for_each(|i| i.witness.clear());
+        assert_eq!(size, btc_serialize(&stripped).unwrap().len());
+    }
+
+    #[test]
+    fn parse_zero_input_tx_depends_on_structure_check() {
+        let raw = hex(ZERO_INPUT_SEGWIT_TX_HEX);
+        let (script, amount, _) =
+            parse_tx_output(&raw, 0, false).expect("decodes without the structure check");
+        assert_eq!(amount, 1000);
+        assert_eq!(script.len(), 22);
+        assert_eq!(parse_tx_output(&raw, 0, true), Err(ParseTxError::InvalidTx));
+
+        let raw = hex(ZERO_INPUT_EMPTY_TX_HEX);
+        assert_eq!(
+            parse_tx_output(&raw, 0, false),
+            Err(ParseTxError::VoutOutOfRange)
+        );
+        assert_eq!(parse_tx_output(&raw, 0, true), Err(ParseTxError::InvalidTx));
+    }
+
+    #[test]
+    fn parse_64_byte_non_witness_tx_depends_on_structure_check() {
+        let non_segwit = tx_with_script_len(4, vec![]);
+        assert_eq!(non_segwit.len(), REJECTED_NON_WITNESS_TX_SIZE);
+        let segwit = tx_with_script_len(4, vec![vec![0xab, 0xcd]]);
+        assert!(segwit.len() > REJECTED_NON_WITNESS_TX_SIZE);
+
+        for raw in [&non_segwit, &segwit] {
+            let (_, amount, _) =
+                parse_tx_output(raw, 0, false).expect("decodes without the structure check");
+            assert_eq!(amount, 1000);
+            assert_eq!(parse_tx_output(raw, 0, true), Err(ParseTxError::InvalidTx));
+        }
+
+        // One byte either side is accepted.
+        for script_len in [3, 5] {
+            for witness in [vec![], vec![vec![0xab, 0xcd]]] {
+                let raw = tx_with_script_len(script_len, witness);
+                assert!(parse_tx_output(&raw, 0, true).is_ok());
+            }
+        }
     }
 
     #[test]
@@ -612,7 +778,7 @@ mod tests {
             "00000000", // locktime
         );
         let raw = hex(segwit_hex);
-        let (_, amount, txid) = parse_tx_output(&raw, 0).expect("valid segwit tx");
+        let (_, amount, txid) = parse_tx_output(&raw, 0, true).expect("valid segwit tx");
         assert_eq!(amount, 1000);
 
         // The txid for a segwit tx must match dsha256 of the *non-witness*
@@ -655,7 +821,7 @@ mod tests {
         let raw = hex(REAL_SEGWIT_TX_HEX);
 
         // vout 0: P2SH output, 311_000 sats.
-        let (script0, amount0, txid) = parse_tx_output(&raw, 0).expect("vout 0 parses");
+        let (script0, amount0, txid) = parse_tx_output(&raw, 0, true).expect("vout 0 parses");
         assert_eq!(amount0, 311_000);
         assert_eq!(
             script0,
@@ -670,7 +836,7 @@ mod tests {
         );
 
         // vout 1: OP_RETURN with the BIP141 announcement, 0 sats.
-        let (script1, amount1, _) = parse_tx_output(&raw, 1).expect("vout 1 parses");
+        let (script1, amount1, _) = parse_tx_output(&raw, 1, true).expect("vout 1 parses");
         assert_eq!(amount1, 0);
         assert_eq!(script1[0], 0x6a, "expected OP_RETURN prefix");
     }
@@ -678,7 +844,7 @@ mod tests {
     #[test]
     fn real_pizza_tx() {
         let raw = hex(PIZZA_TX_HEX);
-        let (script, amount, txid) = parse_tx_output(&raw, 0).expect("pizza tx parses");
+        let (script, amount, txid) = parse_tx_output(&raw, 0, true).expect("pizza tx parses");
         // 10,000 BTC = 1,000,000,000,000 sats.
         assert_eq!(amount, 1_000_000_000_000);
         // P2PKH output.
@@ -697,7 +863,7 @@ mod tests {
     #[test]
     fn real_genesis_coinbase_tx() {
         let raw = hex(GENESIS_COINBASE_TX_HEX);
-        let (script, amount, txid) = parse_tx_output(&raw, 0).expect("coinbase parses");
+        let (script, amount, txid) = parse_tx_output(&raw, 0, true).expect("coinbase parses");
         assert_eq!(amount, 50 * 100_000_000);
         // P2PK to Satoshi's coinbase pubkey.
         assert_eq!(
@@ -767,7 +933,7 @@ mod tests {
     #[test]
     fn merkle_proof_genesis_coinbase() {
         let raw = hex(GENESIS_COINBASE_TX_HEX);
-        let (_, _, leaf) = parse_tx_output(&raw, 0).expect("genesis coinbase parses");
+        let (_, _, leaf) = parse_tx_output(&raw, 0, true).expect("genesis coinbase parses");
 
         // For block 0, merkle_root == coinbase txid.
         let root = txid_from_display_hex(
@@ -789,7 +955,7 @@ mod tests {
     #[test]
     fn merkle_proof_pizza_tx_block_57043() {
         let raw = hex(PIZZA_TX_HEX);
-        let (_, _, leaf) = parse_tx_output(&raw, 0).expect("pizza tx parses");
+        let (_, _, leaf) = parse_tx_output(&raw, 0, true).expect("pizza tx parses");
 
         // Block 57043 merkle root:
         //   curl -s https://blockstream.info/api/block/\
@@ -825,7 +991,7 @@ mod tests {
     #[test]
     fn merkle_proof_segwit_announcement_block_481824() {
         let raw = hex(REAL_SEGWIT_TX_HEX);
-        let (_, _, leaf) = parse_tx_output(&raw, 0).expect("segwit announcement parses");
+        let (_, _, leaf) = parse_tx_output(&raw, 0, true).expect("segwit announcement parses");
 
         // Block 481824 merkle root and tx_count:
         //   curl -s https://blockstream.info/api/block/\
@@ -903,7 +1069,9 @@ mod tests {
     use stacks_common::deps_common::bitcoin::blockdata::transaction::{OutPoint, TxIn, TxOut};
     use stacks_common::deps_common::bitcoin::network::serialize::serialize as btc_serialize;
 
-    use crate::vm::tests::proptest_strategies::{arb_simple_tx, synth_canonical_proof};
+    use crate::vm::tests::proptest_strategies::{
+        arb_simple_tx, arb_witness, synth_canonical_proof,
+    };
 
     prop_compose! {
         /// Synthesize a valid merkle proof spanning the full supported range:
@@ -1138,10 +1306,33 @@ mod tests {
             let expected_txid = tx.txid().0;
             for (vout, (amount, script)) in outputs.iter().enumerate() {
                 let (got_script, got_amount, got_txid) =
-                    parse_tx_output(&bytes, vout as u64).expect("vout in range");
+                    parse_tx_output(&bytes, vout as u64, true).expect("vout in range");
                 prop_assert_eq!(got_amount, *amount);
                 prop_assert_eq!(got_script, script.clone());
                 prop_assert_eq!(got_txid, expected_txid);
+            }
+        }
+
+        /// With the structure check, a 1-input, 1-output tx is rejected exactly
+        /// when its serialization without witness data is
+        /// `REJECTED_NON_WITNESS_TX_SIZE` bytes, with or without witness data.
+        /// Without the check it always parses.
+        #[tag(t_prop)]
+        #[test]
+        fn prop_parse_tx_non_witness_size_boundary(
+            script_len in 0usize..=8,
+            witness in arb_witness(),
+        ) {
+            let raw = tx_with_script_len(script_len, witness);
+            let tx: Transaction = btc_deserialize(&raw).expect("valid tx");
+            let size = non_witness_size(&tx).expect("encodes");
+            prop_assert_eq!(size, 60 + script_len);
+            prop_assert!(parse_tx_output(&raw, 0, false).is_ok());
+            let checked = parse_tx_output(&raw, 0, true);
+            if size == REJECTED_NON_WITNESS_TX_SIZE {
+                prop_assert_eq!(checked, Err(ParseTxError::InvalidTx));
+            } else {
+                prop_assert!(checked.is_ok());
             }
         }
 
@@ -1156,7 +1347,7 @@ mod tests {
             let bytes = btc_serialize(&tx).expect("serialize tx");
             let bad_vout = outputs.len() as u64 + slop;
             prop_assert_eq!(
-                parse_tx_output(&bytes, bad_vout),
+                parse_tx_output(&bytes, bad_vout, true),
                 Err(ParseTxError::VoutOutOfRange),
             );
         }
@@ -1187,7 +1378,7 @@ mod tests {
             };
             let bytes = btc_serialize(&tx).expect("serialize tx");
             prop_assert_eq!(
-                parse_tx_output(&bytes, 0),
+                parse_tx_output(&bytes, 0, true),
                 Err(ParseTxError::ScriptTooLarge),
             );
         }
@@ -1251,11 +1442,11 @@ mod tests {
         /// per-level sibling-shape checks; this deflation collision is
         /// fundamental to Merkle proofs and is not closeable here.
         ///
-        /// Real callers are safe regardless: pox-5.clar's `validate-l1-lockup`
-        /// passes a `leaf` of `SHA256d(tx-bytes)` from a parsed transaction and a
-        /// `root` authenticated against the burnchain header. Hitting the
-        /// collision would need a txid equal to an internal node `H(C, C)` — a
-        /// SHA256d preimage — so the leaf can never be aimed at an internal node.
+        /// Callers must therefore make sure the `leaf` is the txid of a real
+        /// transaction rather than an internal node. An internal node is the
+        /// hash of 64 bytes, so a txid obtained from `get-bitcoin-tx-output?`
+        /// qualifies from Epoch 4.2, where transactions that are 64 bytes long
+        /// without witness data return `(err u1)`.
         ///
         /// The assertion pins this accepted-by-design behavior; flip it only if
         /// the builtin is ever changed to reject honest small-tree proofs.
@@ -1410,7 +1601,7 @@ mod tests {
                 (Value::buff_from(vec![0u8; 4]).unwrap(), Value::Bool(true))
             };
             prop_assert!(
-                native_get_bitcoin_tx_output(tx_value, vout_value).is_err(),
+                get_bitcoin_tx_output(tx_value, vout_value, &StacksEpochId::latest()).is_err(),
                 "mis-typed get-bitcoin-tx-output? arg must error, not panic"
             );
         }

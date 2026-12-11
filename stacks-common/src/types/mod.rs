@@ -977,6 +977,12 @@ impl StacksEpochId {
         self >= &StacksEpochId::Epoch41
     }
 
+    /// Whether `get-bitcoin-tx-output?` returns `(err u1)` for a transaction that has
+    /// no inputs, or whose serialization without witness data is 64 bytes long.
+    pub fn checks_bitcoin_tx_structure(&self) -> bool {
+        self >= &StacksEpochId::Epoch42
+    }
+
     pub fn supports_call_with_constant(&self) -> bool {
         self >= &StacksEpochId::Epoch34
     }

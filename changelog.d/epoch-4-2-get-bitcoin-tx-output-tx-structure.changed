@@ -1,0 +1,1 @@
+Starting in Epoch 4.2, `get-bitcoin-tx-output?` returns `(err u1)` for a transaction that has no inputs, or that is 64 bytes long without its witness data. Transactions that Bitcoin Core relays are unaffected; blocks from earlier epochs replay with the previous behavior.
