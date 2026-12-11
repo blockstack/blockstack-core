@@ -25,7 +25,7 @@ clap = { workspace = true, features = ["env"] }
 hashbrown = { workspace = true }
 libsigner = { path = "../libsigner" }
 libstackerdb = { path = "../libstackerdb" }
-prometheus = { version = "0.14", default-features = false, optional = true }
+prometheus = { workspace = true, optional = true }
 reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -33,12 +33,12 @@ slog = { workspace = true }
 stacks-common = { path = "../stacks-common", features = ["rusqlite"] }
 stackslib = { path = "../stackslib" }
 thiserror = { workspace = true }
-tiny_http = { version = "0.12", optional = true }
+tiny_http = { workspace = true, optional = true }
 toml = { workspace = true }
-tracing = "0.1.37"
-tracing-subscriber = { version = "0.3.17", features = ["env-filter"] }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
 rand = { workspace = true }
-url = "2.1.0"
+url = { workspace = true }
 rusqlite = { workspace = true, features = ["functions"] }
 
 [dev-dependencies]

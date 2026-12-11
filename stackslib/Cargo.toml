@@ -27,9 +27,9 @@ hmac = "0.12"
 ripemd = { workspace = true, features = ["default"] }
 regex = { workspace = true, features = ["default"] }
 mio = "0.6"
-url = "2.1.0"
+url = { workspace = true }
 percent-encoding = "2.1.0"
-prometheus = { version = "0.14", default-features = false, optional = true }
+prometheus = { workspace = true, optional = true }
 slog = { workspace = true }
 chrono = { workspace = true, features = ["default"], optional = true }
 clarity = { path = "../clarity" }

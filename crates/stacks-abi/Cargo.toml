@@ -22,7 +22,7 @@ rand = { workspace = true }
 
 # Run the tests against the Wasm build as well.
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
-wasm-bindgen-test = "0.3"
+wasm-bindgen-test = { workspace = true }
 
 [features]
 default = []

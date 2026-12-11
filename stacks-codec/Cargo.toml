@@ -26,7 +26,7 @@ clarity-types = { path = "../clarity-types", default-features = false, features 
 
 # Run signature-verification tests against the Wasm backend.
 [target.'cfg(target_family = "wasm")'.dev-dependencies]
-wasm-bindgen-test = "0.3"
+wasm-bindgen-test = { workspace = true }
 
 [features]
 default = []

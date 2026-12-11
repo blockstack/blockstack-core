@@ -43,6 +43,7 @@ hashbrown = { version = "0.17.1", default-features = false, features = ["default
 madhouse = { git = "https://github.com/stacks-network/madhouse-rs.git", rev = "f83f8ea649182c40b9dbd1b90f8de86261b91fe7" } #v0.2.1
 nix = { version = "0.31.4", default-features = false }
 pinny = { git = "https://github.com/stx-labs/pinny-rs.git", rev = "3bea6ff21de328abbfd17b0c0104dfc2aba6be49" }
+prometheus = { version = "0.14.0", default-features = false }
 rand_core = "0.6.4"
 rand = "0.8"
 rand_chacha = "0.3.1"
@@ -55,7 +56,11 @@ slog = { version = "2.5.2", features = [ "max_level_trace" ] }
 rusqlite = { version = "0.41.1", features = ["blob", "serde_json", "i128_blob", "bundled", "trace", "fallible_uint"] }
 thiserror = "2.0.21"
 tikv-jemallocator = "0.5.4"
+tiny_http = "0.12.0"
 toml = { version = "1.1.2", default-features = false, features = ["parse", "serde", "std"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
+url = "2.5.9"
 variant_count = "1.1"
 winapi = "0.3.9"
 
@@ -81,6 +86,7 @@ rstest = { version = "0.29.0", default-features = false }
 rstest_reuse = "0.7.2"
 stdext = "0.3.3"
 tempfile = { version = "3.25.0", default-features = false }
+wasm-bindgen-test = "0.3.80"
 
 # Procedural macro dependencies
 syn = { version = "3.0.9", default-features = false, features = ["full", "extra-traits", "parsing", "printing", "proc-macro"] }
