@@ -423,7 +423,7 @@ pub fn special_concat(
         | StacksEpochId::Epoch32
         | StacksEpochId::Epoch33
         | StacksEpochId::Epoch34 => special_concat_v205(args, exec_state, invoke_ctx, context),
-        StacksEpochId::Epoch40 | StacksEpochId::Epoch41 => {
+        StacksEpochId::Epoch40 | StacksEpochId::Epoch41 | StacksEpochId::Epoch42 => {
             special_concat_v400(args, exec_state, invoke_ctx, context)
         }
     }

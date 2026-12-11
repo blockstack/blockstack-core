@@ -100,6 +100,24 @@ impl<T: BlockEventDispatcher> OnChainRewardSetProvider<'_, T> {
         block_id: &StacksBlockId,
         debug_log: bool,
     ) -> Result<RewardSet, Error> {
+        self.read_reward_set_and_block_nakamoto_of_cycle(
+            cycle, chainstate, sortdb, block_id, debug_log,
+        )
+        .map(|(_reward_set_block, reward_set)| reward_set)
+    }
+
+    /// Read a reward_set written while updating .signers at a given cycle_id, along with the
+    /// header of the Stacks block which calculated and stored it. This is the first Stacks block
+    /// of the prepare phase for `cycle`, in the fork identified by `block_id`.
+    /// `debug_log` has the same meaning as in `read_reward_set_nakamoto_of_cycle`.
+    pub fn read_reward_set_and_block_nakamoto_of_cycle(
+        &self,
+        cycle: u64,
+        chainstate: &mut StacksChainState,
+        sortdb: &SortitionDB,
+        block_id: &StacksBlockId,
+        debug_log: bool,
+    ) -> Result<(StacksHeaderInfo, RewardSet), Error> {
         // figure out the block in which .signers was last updated for this cycle
         let Some(coinbase_height_of_calculation) = chainstate
             .eval_boot_code_read_only(
@@ -131,7 +149,7 @@ impl<T: BlockEventDispatcher> OnChainRewardSetProvider<'_, T> {
             return Err(Error::PoXAnchorBlockRequired);
         };
 
-        self.read_reward_set_at_calculated_block(
+        self.read_reward_set_and_block_at_calculated_block(
             coinbase_height_of_calculation,
             chainstate,
             block_id,
@@ -185,6 +203,24 @@ impl<T: BlockEventDispatcher> OnChainRewardSetProvider<'_, T> {
         block_id: &StacksBlockId,
         debug_log: bool,
     ) -> Result<RewardSet, Error> {
+        self.read_reward_set_and_block_at_calculated_block(
+            coinbase_height_of_calculation,
+            chainstate,
+            block_id,
+            debug_log,
+        )
+        .map(|(_reward_set_block, reward_set)| reward_set)
+    }
+
+    /// Load the reward set stored by the block at `coinbase_height_of_calculation` in the fork
+    /// identified by `block_id`, along with that block's header.
+    fn read_reward_set_and_block_at_calculated_block(
+        &self,
+        coinbase_height_of_calculation: u64,
+        chainstate: &mut StacksChainState,
+        block_id: &StacksBlockId,
+        debug_log: bool,
+    ) -> Result<(StacksHeaderInfo, RewardSet), Error> {
         let Some(reward_set_block) = NakamotoChainState::get_header_by_coinbase_height(
             &mut chainstate.index_conn(),
             block_id,
@@ -241,7 +277,7 @@ impl<T: BlockEventDispatcher> OnChainRewardSetProvider<'_, T> {
             return Err(Error::PoXAnchorBlockRequired);
         }
 
-        Ok(reward_set)
+        Ok((reward_set_block, reward_set))
     }
 }
 

@@ -150,6 +150,7 @@ pub trait PeerTransport: Send {
     /// Lend out a connection's stream, so it can be used while the transport is borrowed
     /// elsewhere.  The caller must hand it back with [`PeerTransport::restore_stream`].
     /// Returns `None` if there is no such connection, or its stream is already lent out.
+    #[must_use = "a lent stream must be handed back with `PeerTransport::restore_stream`"]
     fn take_stream(&mut self, id: usize) -> Option<LentStream>;
 
     /// Hand back a stream that [`PeerTransport::take_stream`] lent out.

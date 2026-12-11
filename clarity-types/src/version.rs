@@ -114,6 +114,7 @@ impl ClarityVersion {
             StacksEpochId::Epoch34 => ClarityVersion::Clarity5,
             StacksEpochId::Epoch40 => ClarityVersion::Clarity6,
             StacksEpochId::Epoch41 => ClarityVersion::Clarity7,
+            StacksEpochId::Epoch42 => ClarityVersion::Clarity7,
         }
     }
 

@@ -42,7 +42,7 @@ use stacks::chainstate::burn::operations::{
 };
 use stacks::chainstate::coordinator::comm::CoordinatorChannels;
 use stacks::chainstate::coordinator::OnChainRewardSetProvider;
-use stacks::chainstate::nakamoto::coordinator::load_nakamoto_reward_set;
+use stacks::chainstate::nakamoto::coordinator::load_nakamoto_reward_set_for_tenure;
 use stacks::chainstate::nakamoto::miner::{MinerTenureInfoCause, NakamotoBlockBuilder};
 use stacks::chainstate::nakamoto::test_signers::TestSigners;
 use stacks::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
@@ -76,7 +76,7 @@ use stacks::core::{
     PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
     PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
     PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
-    PEER_VERSION_TESTNET,
+    PEER_VERSION_EPOCH_4_2, PEER_VERSION_TESTNET,
 };
 use stacks::net::api::callreadonly::CallReadOnlyRequestBody;
 use stacks::net::api::get_tenures_fork_info::TenureForkingInfo;
@@ -146,7 +146,7 @@ use stacks::config::DEFAULT_MAX_TENURE_BYTES;
 
 use crate::clarity::vm::clarity::ClarityConnection;
 
-pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 15]> = LazyLock::new(|| {
+pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 16]> = LazyLock::new(|| {
     [
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
@@ -264,6 +264,14 @@ pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 15]> = LazyLock::
             end_height: STACKS_EPOCH_MAX,
             block_limit: BLOCK_LIMIT_REGTEST_20,
             network_epoch: PEER_VERSION_EPOCH_4_1,
+        },
+        // Epoch 4.2 is present but disabled, like Epoch 4.1.
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch42,
+            start_height: STACKS_EPOCH_MAX,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: BLOCK_LIMIT_REGTEST_20,
+            network_epoch: PEER_VERSION_EPOCH_4_2,
         },
     ]
 });
@@ -614,8 +622,6 @@ pub fn read_and_sign_block_proposal(
     )
     .unwrap();
 
-    let tip = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()).unwrap();
-
     let mut proposed_block = get_latest_block_proposal(conf, &sortdb)?.0;
     let other_views_result: Result<Vec<_>, _> = configs
         .get(1..)
@@ -647,22 +653,29 @@ pub fn read_and_sign_block_proposal(
         return Ok(signer_signature_hash);
     }
 
-    let reward_set = load_nakamoto_reward_set(
-        burnchain
-            .block_height_to_reward_cycle(tip.block_height)
-            .unwrap(),
-        &tip.sortition_id,
+    // Sign with the reward set active at the tenure's election, as the node verifies it: a
+    // tenure extended across a reward-cycle boundary keeps its election's reward set.
+    let tenure_sn = SortitionDB::get_block_snapshot_consensus(
+        sortdb.conn(),
+        &proposed_block.header.consensus_hash,
+    )
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| {
+        format!(
+            "No sortition found for tenure {}",
+            proposed_block.header.consensus_hash
+        )
+    })?;
+    let reward_set = load_nakamoto_reward_set_for_tenure(
+        &tenure_sn,
         &burnchain,
         &mut chainstate,
         &proposed_block.header.parent_block_id,
         &sortdb,
         &OnChainRewardSetProvider::new(),
     )
-    .expect("Failed to query reward set")
-    .expect("No reward set calculated")
-    .0
-    .known_selected_anchor_block_owned()
-    .expect("Expected a reward set");
+    .map_err(|e| e.to_string())?
+    .ok_or("No reward set calculated")?;
 
     info!(
         "Fetched proposed block from .miners StackerDB";

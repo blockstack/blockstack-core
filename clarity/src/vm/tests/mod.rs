@@ -213,6 +213,7 @@ epochs_template! {
     Epoch34,
     Epoch40,
     Epoch41,
+    Epoch42,
 }
 #[cfg(any(test, feature = "testing"))]
 clarity_template! {
@@ -259,6 +260,13 @@ clarity_template! {
     Epoch41_Clarity5: (Epoch41, Clarity5),
     Epoch41_Clarity6: (Epoch41, Clarity6),
     Epoch41_Clarity7: (Epoch41, Clarity7),
+    Epoch42_Clarity1: (Epoch42, Clarity1),
+    Epoch42_Clarity2: (Epoch42, Clarity2),
+    Epoch42_Clarity3: (Epoch42, Clarity3),
+    Epoch42_Clarity4: (Epoch42, Clarity4),
+    Epoch42_Clarity5: (Epoch42, Clarity5),
+    Epoch42_Clarity6: (Epoch42, Clarity6),
+    Epoch42_Clarity7: (Epoch42, Clarity7),
 }
 
 /// Creates the transaction-scoped environment fixture for this crate's unit tests.
