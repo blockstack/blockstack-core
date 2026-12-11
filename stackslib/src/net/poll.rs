@@ -26,6 +26,9 @@ use stacks_common::util::sleep_ms;
 
 use crate::net::Error as net_error;
 
+/// While `accept()` keeps failing on a server, how often to warn about it again
+const ACCEPT_ERROR_WARN_INTERVAL: Duration = Duration::from_secs(60);
+
 #[derive(Default)]
 pub struct NetworkPollState {
     pub new: HashMap<usize, mio_net::TcpStream>,
@@ -61,9 +64,9 @@ pub struct NetworkState {
     wakers: HashMap<usize, mio::Registration>,
     /// event IDs reserved with `reserve_event_id()`
     reserved: HashSet<usize>,
-    /// server event IDs whose last `accept()` failed with connections possibly still queued
-    /// (see `poll()`)
-    accept_retry: HashSet<usize>,
+    /// server event IDs whose last `accept()` failed with connections possibly still queued,
+    /// and when that failure was last logged as a warning (see `poll()`)
+    accept_retry: HashMap<usize, time::Instant>,
 }
 
 impl NetworkState {
@@ -84,7 +87,7 @@ impl NetworkState {
             event_map: HashMap::new(),
             wakers: HashMap::new(),
             reserved: HashSet::new(),
-            accept_retry: HashSet::new(),
+            accept_retry: HashMap::new(),
         })
     }
 
@@ -460,7 +463,7 @@ impl NetworkState {
         // the error lasts, that would spin this thread.
         let accept_retry = std::mem::take(&mut self.accept_retry);
         let retry_tokens: Vec<_> = accept_retry
-            .iter()
+            .keys()
             .map(|event_id| mio::Token(*event_id))
             .filter(|token| !self.events.iter().any(|event| event.token() == *token))
             .collect();
@@ -503,17 +506,25 @@ impl NetworkState {
                                 }
                                 // Anything else (e.g. a resource limit) would likely fail the
                                 // next accept too.  Keep what this poll found, and try again on
-                                // the next one.  It can last a while, so only warn when it starts.
+                                // the next one.  It can last a while, so warn when it starts and
+                                // then once per `ACCEPT_ERROR_WARN_INTERVAL`.
                                 _ => {
                                     let event_id = usize::from(token);
-                                    if accept_retry.contains(&event_id) {
+                                    let now = time::Instant::now();
+                                    let last_warned =
+                                        accept_retry.get(&event_id).copied().filter(|warned| {
+                                            now.saturating_duration_since(*warned)
+                                                < ACCEPT_ERROR_WARN_INTERVAL
+                                        });
+                                    if last_warned.is_some() {
                                         debug!("Still failing to accept connections";
                                                "server" => ?server.server_socket, "err" => %e);
                                     } else {
                                         warn!("Failed to accept connections, will retry";
                                               "server" => ?server.server_socket, "err" => %e);
                                     }
-                                    self.accept_retry.insert(event_id);
+                                    self.accept_retry
+                                        .insert(event_id, last_warned.unwrap_or(now));
                                     break;
                                 }
                             },
@@ -960,6 +971,50 @@ mod test {
         let poll_states = backlog.ns.poll(100).unwrap();
         let state = poll_states.get(&backlog.server_event_id).unwrap();
         assert!(state.new.len() >= AcceptBacklog::QUEUED - 1);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn test_accept_error_warns_again_after_interval() {
+        if !in_child_process("test_accept_error_warns_again_after_interval") {
+            return;
+        }
+        // each poll fails one accept, which macOS drops, so make no more than `QUEUED` of them
+        let mut backlog = AcceptBacklog::new();
+        let start = time::Instant::now();
+        let first = backlog.ns.poll(1000);
+        let first_warned = backlog
+            .ns
+            .accept_retry
+            .get(&backlog.server_event_id)
+            .copied();
+
+        // as if the last warning were an interval ago
+        let backdated = start.checked_sub(ACCEPT_ERROR_WARN_INTERVAL).unwrap();
+        backlog
+            .ns
+            .accept_retry
+            .insert(backlog.server_event_id, backdated);
+        let second = backlog.ns.poll(10);
+        let second_warned = backlog
+            .ns
+            .accept_retry
+            .get(&backlog.server_event_id)
+            .copied();
+
+        let third = backlog.ns.poll(10);
+        let third_warned = backlog
+            .ns
+            .accept_retry
+            .get(&backlog.server_event_id)
+            .copied();
+        backlog.restore_nofile_limit();
+
+        assert!(first.is_ok() && second.is_ok() && third.is_ok());
+        // warns when the failure starts, again once the interval has passed, and not in between
+        assert!(first_warned.unwrap() >= start);
+        assert!(second_warned.unwrap() >= start);
+        assert_eq!(third_warned, second_warned);
     }
 
     #[test]
