@@ -585,8 +585,8 @@ impl NakamotoBlockBuilder {
     }
 
     /// Finish mining an epoch's transactions and return the [`ExecutionCost`] consumed so far.
-    pub fn tenure_finish(self, tx: ClarityTx) -> Result<ExecutionCost, Error> {
-        Ok(tx.finish_block_proposal()?)
+    pub fn tenure_finish(self, tx: ClarityTx) -> ExecutionCost {
+        tx.finish_block_proposal()
     }
 
     /// Finish constructing a Nakamoto block.
@@ -771,10 +771,9 @@ impl NakamotoBlockBuilder {
             return Err(Error::NoTransactionsToMine);
         }
 
-        // save the block so we can build microblocks off of it
         let block = builder.mine_nakamoto_block(&mut tenure_tx, burn_chain_height);
         let tenure_size = builder.bytes_so_far;
-        let tenure_consumed = builder.tenure_finish(tenure_tx)?;
+        let tenure_consumed = builder.tenure_finish(tenure_tx);
 
         let ts_end = get_epoch_time_ms();
 

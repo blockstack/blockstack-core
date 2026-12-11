@@ -2043,8 +2043,8 @@ impl StacksBlockBuilder {
     }
 
     /// Finish up mining an epoch's transactions
-    pub fn epoch_finish(self, tx: ClarityTx) -> Result<ExecutionCost, Error> {
-        Ok(tx.finish_block_proposal()?)
+    pub fn epoch_finish(self, tx: ClarityTx) -> ExecutionCost {
+        tx.finish_block_proposal()
     }
 
     /// Unconditionally build an anchored block from a list of transactions.
@@ -2126,7 +2126,7 @@ impl StacksBlockBuilder {
             Some(mblock)
         };
 
-        let cost = builder.epoch_finish(epoch_tx)?;
+        let cost = builder.epoch_finish(epoch_tx);
         Ok((block, size, cost, mblock_opt))
     }
 
@@ -2388,10 +2388,9 @@ impl StacksBlockBuilder {
             return Err(Error::MinerAborted);
         }
 
-        // save the block so we can build microblocks off of it
         let block = builder.mine_anchored_block(&mut epoch_tx);
         let size = builder.bytes_so_far;
-        let consumed = builder.epoch_finish(epoch_tx)?;
+        let consumed = builder.epoch_finish(epoch_tx);
 
         let ts_end = get_epoch_time_ms();
 

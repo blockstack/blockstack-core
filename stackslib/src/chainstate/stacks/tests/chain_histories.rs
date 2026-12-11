@@ -141,7 +141,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -332,7 +332,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -476,7 +476,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -524,7 +524,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -819,7 +819,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -867,7 +867,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1079,7 +1079,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1128,7 +1128,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1423,7 +1423,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1468,7 +1468,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1669,7 +1669,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1717,7 +1717,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -1993,7 +1993,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -2038,7 +2038,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -2239,7 +2239,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );
@@ -2287,7 +2287,7 @@ where
                     &all_prev_mining_rewards
                 ));
 
-                builder.epoch_finish(epoch).unwrap();
+                builder.epoch_finish(epoch);
                 (stacks_block, microblocks)
             },
         );

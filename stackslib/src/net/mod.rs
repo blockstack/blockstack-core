@@ -4497,7 +4497,7 @@ pub mod test {
                             parent_microblock_header_opt.as_ref(),
                         );
 
-                    builder.epoch_finish(epoch).unwrap();
+                    builder.epoch_finish(epoch);
                     (stacks_block, microblocks)
                 },
             );

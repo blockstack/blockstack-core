@@ -1027,7 +1027,7 @@ impl TestStacksNode {
         }
         let block = builder.mine_nakamoto_block(&mut tenure_tx, burn_chain_height);
         let size = builder.bytes_so_far;
-        let cost = builder.tenure_finish(tenure_tx).unwrap();
+        let cost = builder.tenure_finish(tenure_tx);
         Ok((block, size, cost, reward_set))
     }
 

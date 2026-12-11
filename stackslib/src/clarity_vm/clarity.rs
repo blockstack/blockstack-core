@@ -199,14 +199,14 @@ pub trait WritableMarfStore:
 /// chainstate.  Once committed, it will persist -- it may be built upon, and a subsequent attempt
 /// to build the same trie will fail.
 ///
-/// The Stacks node commits tries for one of three purposes:
+/// The Stacks node commits tries for one of two purposes:
 /// * It processed a block, and needs to persist its trie in the chainstate proper.
-/// * It constructed or validated a proposal and needs to discard its speculative trie.
 /// * It processed an unconfirmed microblock (Stacks 2.x only), and needs to persist the
 ///   unconfirmed chainstate outside of the chainstate proper so that the microblock miner can
 ///   continue to build on it and the network can service RPC requests on its state.
 ///
 /// These needs are each captured in distinct methods for committing this transaction.
+/// A mined or proposed block commits nothing: it is dropped with `drop_current_trie()`.
 pub trait ClarityMarfStoreTransaction {
     /// Commit all inserted metadata and associate it with the block trie identified by `target`.
     /// It can later be deleted via `drop_metadata_for()` if given the same taret.
@@ -247,10 +247,6 @@ pub trait ClarityMarfStoreTransaction {
     /// Returns Ok(()) if the block trie was successfully persisted.
     /// Returns Err(..) if there was an error in trying to persist this block trie.
     fn commit_to_processed_block(self, target: &StacksBlockId) -> Result<(), VmExecutionError>;
-
-    /// Finish a proposal by discarding its speculative trie and metadata.
-    /// Commits side-store values without publishing accepted chainstate.
-    fn finish_block_proposal(self) -> Result<(), VmExecutionError>;
 
     /// Persist the unconfirmed state trie so that other parts of the Stacks node can read from it
     /// (such as to handle pending transactions or process RPC requests on it).
@@ -1078,11 +1074,11 @@ impl<'a, 'b> ClarityBlockConnection<'a, 'b> {
         self.cost_track.unwrap()
     }
 
-    /// Complete speculative block processing by discarding its trie and metadata.
-    /// Side-store values commit, but the block does not become readable accepted chainstate.
-    pub fn finish_block_proposal(self) -> Result<LimitedCostTracker, ClarityError> {
-        self.datastore.finish_block_proposal()?;
-        Ok(self.cost_track.unwrap())
+    /// Roll back a mined or proposed block and return its cost tracker.
+    /// The block is executed again when it is appended, so nothing it wrote needs to be kept.
+    pub fn finish_block_proposal(self) -> LimitedCostTracker {
+        self.datastore.drop_current_trie();
+        self.cost_track.unwrap()
     }
 
     /// Save all unconfirmed state by
@@ -2576,6 +2572,7 @@ mod tests {
     use clarity::vm::test_util::{TEST_BURN_STATE_DB, TEST_HEADER_DB};
     use clarity::vm::types::{StandardPrincipalData, TupleData, Value};
     use clarity::vm::ClarityName;
+    use rstest::rstest;
     use stacks_common::consts::CHAIN_ID_TESTNET;
     use stacks_common::types::chainstate::ConsensusHash;
     use stacks_common::types::sqlite::NO_PARAMS;
@@ -2934,8 +2931,16 @@ mod tests {
         assert!(conn.get_contract_hash(&contract_identifier).is_ok());
     }
 
-    #[test]
-    pub fn test_block_roll_back() {
+    /// Neither a rolled back block nor a finished block proposal leaves anything in the MARF
+    /// or its side-storage.
+    #[rstest]
+    #[case::rollback_block(|conn: ClarityBlockConnection| conn.rollback_block())]
+    #[case::finish_block_proposal(|mut conn: ClarityBlockConnection| {
+        // block builders seal the trie before finishing
+        conn.seal();
+        conn.finish_block_proposal();
+    })]
+    fn test_block_roll_back(#[case] discard: fn(ClarityBlockConnection)) {
         let marf = MarfedKV::temporary();
         let mut clarity_instance = ClarityInstance::new(false, CHAIN_ID_TESTNET, marf);
         let contract_identifier = QualifiedContractIdentifier::local("foo").unwrap();
@@ -2973,7 +2978,7 @@ mod tests {
                     .unwrap();
             });
 
-            conn.rollback_block();
+            discard(conn);
         }
 
         let mut marf = clarity_instance.destroy();
@@ -2985,13 +2990,18 @@ mod tests {
             RuntimeCheckErrorKind::NoSuchContract(contract_identifier.to_string()).into()
         );
         let sql = conn.get_side_store();
-        // sqlite only have entries
-        assert_eq!(
-            0,
-            sql.query_row::<u32, _, _>("SELECT COUNT(value) FROM data_table", NO_PARAMS, |row| row
-                .get(0))
-                .unwrap()
-        );
+        for table in ["data_table", "metadata_table"] {
+            assert_eq!(
+                0,
+                sql.query_row::<u32, _, _>(
+                    &format!("SELECT COUNT(value) FROM {table}"),
+                    NO_PARAMS,
+                    |row| row.get(0)
+                )
+                .unwrap(),
+                "{table} is not empty"
+            );
+        }
     }
 
     #[test]
