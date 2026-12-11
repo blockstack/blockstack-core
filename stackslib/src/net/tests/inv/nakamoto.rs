@@ -14,13 +14,10 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
-use std::net::TcpStream;
 use std::sync::mpsc::sync_channel;
-use std::thread;
 
 use clarity::vm::types::PrincipalData;
 use stacks_common::address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG};
-use stacks_common::codec::{read_next, StacksMessageCodec};
 use stacks_common::types::chainstate::{StacksAddress, StacksPrivateKey, StacksPublicKey};
 use stacks_common::types::net::PeerAddress;
 use stacks_common::types::{StacksEpoch, StacksEpochId};
@@ -43,10 +40,10 @@ use crate::core::test_util::to_addr;
 use crate::core::StacksEpochExtension;
 use crate::net::inv::nakamoto::{InvGenerator, NakamotoInvStateMachine, NakamotoTenureInv};
 use crate::net::test::{TestEventObserver, TestPeer};
+use crate::net::tests::hostile::ScriptedPeer;
 use crate::net::tests::{NakamotoBootPlan, NakamotoBootStep, NakamotoBootTenure};
 use crate::net::{
-    GetNakamotoInvData, HandshakeData, NakamotoInvData, NeighborAddress, PeerNetworkComms,
-    StacksMessage, StacksMessageType,
+    GetNakamotoInvData, NakamotoInvData, NeighborAddress, PeerNetworkComms, StacksMessageType,
 };
 use crate::stacks_common::types::Address;
 
@@ -55,13 +52,10 @@ pub fn peer_get_nakamoto_invs<'a>(
     mut peer: TestPeer<'a>,
     reward_cycles: &[u64],
 ) -> (TestPeer<'a>, Vec<StacksMessageType>) {
-    let privk = StacksPrivateKey::random();
-    let mut convo = peer.make_client_convo();
-    let client_peer = peer.make_client_local_peer(privk.clone());
-    let peer_addr = peer.p2p_socketaddr();
-    let chain_view = peer.network.get_chain_view().clone();
+    let mut client = ScriptedPeer::connect(&peer);
+    client.handshake(&mut peer);
 
-    let mut get_nakamoto_invs = vec![];
+    let mut replies = vec![];
     for reward_cycle in reward_cycles {
         let consensus_hash = {
             let sortdb = peer.sortdb();
@@ -80,69 +74,8 @@ pub fn peer_get_nakamoto_invs<'a>(
 
         let get_nakamoto_inv =
             StacksMessageType::GetNakamotoInv(GetNakamotoInvData { consensus_hash });
-        let signed_get_nakamoto_inv = convo
-            .sign_message(&chain_view, &privk, get_nakamoto_inv)
-            .unwrap();
-        get_nakamoto_invs.push(signed_get_nakamoto_inv);
+        replies.push(client.request(&mut peer, get_nakamoto_inv));
     }
-
-    let (shutdown_send, shutdown_recv) = sync_channel(1);
-    let join_handle = thread::spawn(move || {
-        let mut tcp_socket = TcpStream::connect(peer_addr).unwrap();
-
-        // first, handshake
-        let handshake_data =
-            StacksMessageType::Handshake(HandshakeData::from_local_peer(&client_peer));
-        let signed_handshake_data = convo
-            .sign_message(&chain_view, &privk, handshake_data)
-            .unwrap();
-        signed_handshake_data
-            .consensus_serialize(&mut tcp_socket)
-            .unwrap();
-
-        // read back handshake-accept
-        let msg: StacksMessage = read_next(&mut tcp_socket).unwrap();
-        match msg.payload {
-            StacksMessageType::HandshakeAccept(..)
-            | StacksMessageType::StackerDBHandshakeAccept(..) => {}
-            x => {
-                error!("Peer returned {:?}", &x);
-                panic!();
-            }
-        }
-
-        let mut replies = vec![];
-        for get_nakamoto_inv in get_nakamoto_invs {
-            // send getnakamotoinv
-            get_nakamoto_inv
-                .consensus_serialize(&mut tcp_socket)
-                .unwrap();
-
-            loop {
-                // read back the message
-                let msg: StacksMessage = read_next(&mut tcp_socket).unwrap();
-
-                if matches!(&msg.payload, StacksMessageType::NakamotoInv(..)) {
-                    replies.push(msg.payload);
-                    break;
-                } else {
-                    debug!("Got spurious meessage {msg:?}");
-                }
-            }
-        }
-
-        shutdown_send.send(true).unwrap();
-        replies
-    });
-
-    loop {
-        peer.step_with_ibd(false).unwrap();
-        if shutdown_recv.try_recv().is_ok() {
-            break;
-        }
-    }
-
-    let replies = join_handle.join().unwrap();
 
     (peer, replies)
 }
