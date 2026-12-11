@@ -64,3 +64,7 @@ jobs:
       - name: Run Wasm tests (stacks-abi)
         working-directory: crates/stacks-abi
         run: wasm-pack test --node --features wasm-web
+
+      - name: Run Wasm tests (stacks-wasm-host)
+        working-directory: crates/stacks-wasm-host
+        run: wasm-pack test --node --features wasm-web

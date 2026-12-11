@@ -40,6 +40,42 @@ pub struct Limits {
     pub wasm_stack: u32,
     /// Size of a module, the only bound on a contract's size.
     pub module_size: u32,
+    /// Entries of a module's type section, duplicates included.
+    pub types: u32,
+    /// Parameters of one function type of a module's type section. Block
+    /// types with parameters or more than one result are such types, so this
+    /// bounds labels as well as functions.
+    pub type_params: u32,
+    /// Results of one function type of a module's type section, as for
+    /// `type_params`.
+    pub type_results: u32,
+    /// Functions of a module, imported and defined.
+    pub functions: u32,
+    /// Locals one function body declares, parameters not included.
+    pub function_locals: u32,
+    /// Nesting depth of the blocks of one function body: the most `block`,
+    /// `loop` and `if` instructions open at once. The body's own block does
+    /// not count, so a body with no `block`, `loop` or `if` has depth 0.
+    pub block_depth: u32,
+    /// Values moved by the control flow of a module: the sum, over every
+    /// function body, reachable code or not, of
+    ///
+    /// - for each `block`, `loop` and `if`, the parameters plus the results
+    ///   of its block type (0 for an empty block type, 1 for a single value
+    ///   type, and for a type index that type's parameters plus results);
+    /// - for each `br` and `br_if`, the arity of its target label, and for
+    ///   each `br_table`, the arity of the label of every entry of its table
+    ///   plus the default, repeated labels included (equivalently, entries
+    ///   + 1 times the label arity, since validation requires one arity);
+    /// - for each `return`, the arity of the body's own label: `return`
+    ///   counts as a branch to it.
+    ///
+    /// A label's arity is the number of values a branch to it carries: the
+    /// block type's results for a `block` or `if`, its parameters for a
+    /// `loop`, and the function type's results for the body's own label. No
+    /// other instruction counts: not `call`, `call_indirect`, `else` or
+    /// `end`.
+    pub control_values: u32,
     /// Size of one NFT identifier.
     pub nft_identifier: u32,
     /// Size of one storage key.
@@ -69,6 +105,13 @@ impl Limits {
         transaction_memory: 64 * MIB,
         wasm_stack: 64 * KIB,
         module_size: MIB,
+        types: 4096,
+        type_params: 32,
+        type_results: 32,
+        functions: 10_000,
+        function_locals: 1024,
+        block_depth: 1024,
+        control_values: 1_000_000,
         nft_identifier: MIB,
         storage_key: KIB,
         storage_value: MIB,
