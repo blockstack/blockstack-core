@@ -42,7 +42,7 @@ use stacks::chainstate::burn::operations::{
 };
 use stacks::chainstate::coordinator::comm::CoordinatorChannels;
 use stacks::chainstate::coordinator::OnChainRewardSetProvider;
-use stacks::chainstate::nakamoto::coordinator::load_nakamoto_reward_set;
+use stacks::chainstate::nakamoto::coordinator::load_nakamoto_reward_set_for_tenure;
 use stacks::chainstate::nakamoto::miner::{MinerTenureInfoCause, NakamotoBlockBuilder};
 use stacks::chainstate::nakamoto::test_signers::TestSigners;
 use stacks::chainstate::nakamoto::{NakamotoBlock, NakamotoBlockHeader, NakamotoChainState};
@@ -76,7 +76,7 @@ use stacks::core::{
     PEER_VERSION_EPOCH_2_1, PEER_VERSION_EPOCH_2_2, PEER_VERSION_EPOCH_2_3, PEER_VERSION_EPOCH_2_4,
     PEER_VERSION_EPOCH_2_5, PEER_VERSION_EPOCH_3_0, PEER_VERSION_EPOCH_3_1, PEER_VERSION_EPOCH_3_2,
     PEER_VERSION_EPOCH_3_3, PEER_VERSION_EPOCH_3_4, PEER_VERSION_EPOCH_4_0, PEER_VERSION_EPOCH_4_1,
-    PEER_VERSION_TESTNET,
+    PEER_VERSION_EPOCH_4_2, PEER_VERSION_TESTNET,
 };
 use stacks::net::api::callreadonly::CallReadOnlyRequestBody;
 use stacks::net::api::get_tenures_fork_info::TenureForkingInfo;
@@ -113,6 +113,7 @@ use stacks_signer::signerdb::{BlockInfo, BlockState, ExtraBlockInfo, SignerDb};
 use stacks_signer::v0::SpawnedSigner;
 
 use crate::burnchains::bitcoin::core_controller::BitcoinCoreController;
+use crate::event_dispatcher::MinedNakamotoBlockEvent;
 use crate::nakamoto_node::miner::{
     fault_injection_stall_miner, fault_injection_unstall_miner, TestTransientError,
     TEST_BLOCK_ANNOUNCE_STALL, TEST_BROADCAST_PROPOSAL_STALL, TEST_MINE_TRANSIENT_ERRORS,
@@ -145,7 +146,7 @@ use stacks::config::DEFAULT_MAX_TENURE_BYTES;
 
 use crate::clarity::vm::clarity::ClarityConnection;
 
-pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 15]> = LazyLock::new(|| {
+pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 16]> = LazyLock::new(|| {
     [
         StacksEpoch {
             epoch_id: StacksEpochId::Epoch10,
@@ -263,6 +264,14 @@ pub static NAKAMOTO_INTEGRATION_EPOCHS: LazyLock<[StacksEpoch; 15]> = LazyLock::
             end_height: STACKS_EPOCH_MAX,
             block_limit: BLOCK_LIMIT_REGTEST_20,
             network_epoch: PEER_VERSION_EPOCH_4_1,
+        },
+        // Epoch 4.2 is present but disabled, like Epoch 4.1.
+        StacksEpoch {
+            epoch_id: StacksEpochId::Epoch42,
+            start_height: STACKS_EPOCH_MAX,
+            end_height: STACKS_EPOCH_MAX,
+            block_limit: BLOCK_LIMIT_REGTEST_20,
+            network_epoch: PEER_VERSION_EPOCH_4_2,
         },
     ]
 });
@@ -613,8 +622,6 @@ pub fn read_and_sign_block_proposal(
     )
     .unwrap();
 
-    let tip = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()).unwrap();
-
     let mut proposed_block = get_latest_block_proposal(conf, &sortdb)?.0;
     let other_views_result: Result<Vec<_>, _> = configs
         .get(1..)
@@ -646,22 +653,29 @@ pub fn read_and_sign_block_proposal(
         return Ok(signer_signature_hash);
     }
 
-    let reward_set = load_nakamoto_reward_set(
-        burnchain
-            .block_height_to_reward_cycle(tip.block_height)
-            .unwrap(),
-        &tip.sortition_id,
+    // Sign with the reward set active at the tenure's election, as the node verifies it: a
+    // tenure extended across a reward-cycle boundary keeps its election's reward set.
+    let tenure_sn = SortitionDB::get_block_snapshot_consensus(
+        sortdb.conn(),
+        &proposed_block.header.consensus_hash,
+    )
+    .map_err(|e| e.to_string())?
+    .ok_or_else(|| {
+        format!(
+            "No sortition found for tenure {}",
+            proposed_block.header.consensus_hash
+        )
+    })?;
+    let reward_set = load_nakamoto_reward_set_for_tenure(
+        &tenure_sn,
         &burnchain,
         &mut chainstate,
         &proposed_block.header.parent_block_id,
         &sortdb,
         &OnChainRewardSetProvider::new(),
     )
-    .expect("Failed to query reward set")
-    .expect("No reward set calculated")
-    .0
-    .known_selected_anchor_block_owned()
-    .expect("Expected a reward set");
+    .map_err(|e| e.to_string())?
+    .ok_or("No reward set calculated")?;
 
     info!(
         "Fetched proposed block from .miners StackerDB";
@@ -838,26 +852,33 @@ where
     Ok(())
 }
 
-/// Mine a bitcoin block, and wait until:
-///  (1) a new block has been processed by the coordinator
+/// Mine a bitcoin block, and wait until the node at `conf` has processed it and a new Stacks
+/// block. If the bitcoin block has a sortition, that is the first block of its tenure; otherwise
+/// it is any block newer than the Stacks tip at call time, which may still belong to the previous
+/// tenure. Times out if the sortition's winner never produces a block that this node accepts.
+///
+/// The node must already have processed the current burn tip when this is called: the baseline
+/// is read from its `/v2/info` before the bitcoin block is mined.
+///
+/// This does not watch the coordinator's processed-blocks count: the coordinator bumps it only
+/// after announcing a block to the event observers, so a block of the previous tenure can bump
+/// it after the bitcoin block is mined.
 pub fn next_block_and_process_new_stacks_block(
     btc_controller: &BitcoinRegtestController,
     timeout_secs: u64,
-    coord_channels: &Arc<Mutex<CoordinatorChannels>>,
+    conf: &Config,
 ) -> Result<(), String> {
-    let blocks_processed_before = coord_channels
-        .lock()
-        .expect("Mutex poisoned")
-        .get_stacks_blocks_processed();
+    let info_before = get_chain_info(conf);
     next_block_and(btc_controller, timeout_secs, || {
-        let blocks_processed = coord_channels
-            .lock()
-            .expect("Mutex poisoned")
-            .get_stacks_blocks_processed();
-        if blocks_processed > blocks_processed_before {
+        let info = get_chain_info(conf);
+        if info.burn_block_height <= info_before.burn_block_height {
+            return Ok(false);
+        }
+        if info.stacks_tip_consensus_hash == info.pox_consensus {
             return Ok(true);
         }
-        Ok(false)
+        Ok(!get_sortition_info(conf).was_sortition
+            && info.stacks_tip_height > info_before.stacks_tip_height)
     })
 }
 
@@ -1186,7 +1207,6 @@ pub fn boot_to_epoch_4_0(
     naka_conf: &Config,
     blocks_processed: &Arc<AtomicU64>,
     counters: &Counters,
-    coord_channel: &Arc<Mutex<CoordinatorChannels>>,
     stacker_sks: &[StacksPrivateKey],
     signer_sks: &[StacksPrivateKey],
     extra_signer_keys: &[StacksPrivateKey],
@@ -1241,7 +1261,7 @@ pub fn boot_to_epoch_4_0(
     } else {
         1
     };
-    next_block_and_process_new_stacks_block(btc_regtest_controller, 60, coord_channel)
+    next_block_and_process_new_stacks_block(btc_regtest_controller, 60, naka_conf)
         .expect("Failed to mine block including sBTC stub deploy(s)");
     wait_for(60, || {
         Ok(get_account(&http_origin, &to_addr(sbtc_deployer_sk)).nonce >= expected_deployer_nonce)
@@ -1252,7 +1272,7 @@ pub fn boot_to_epoch_4_0(
         naka_conf.burnchain.epochs.as_ref().unwrap()[StacksEpochId::Epoch40].start_height;
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(btc_regtest_controller, 60, coord_channel)
+        next_block_and_process_new_stacks_block(btc_regtest_controller, 60, naka_conf)
             .expect("Failed to mine block while advancing to Epoch 4.0");
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
             .expect("Timed out waiting for observer to process new block");
@@ -2649,18 +2669,14 @@ fn mine_multiple_per_tenure_integration() {
     for tenure_ix in 0..tenure_count {
         debug!("Mining tenure {tenure_ix}");
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         let mut last_tip = BlockHeaderHash([0x00; 32]);
         let mut last_tip_height = 0;
 
         // mine the interim blocks
         for interim_block_ix in 0..inter_blocks_per_tenure {
-            let blocks_processed_before = coord_channel
-                .lock()
-                .expect("Mutex poisoned")
-                .get_stacks_blocks_processed();
+            let height_before = get_chain_info(&naka_conf).stacks_tip_height;
             // submit a tx so that the miner will mine an extra block
             let sender_nonce = tenure_ix * inter_blocks_per_tenure + interim_block_ix;
             let transfer_tx = make_stacks_transfer_serialized(
@@ -2673,14 +2689,7 @@ fn mine_multiple_per_tenure_integration() {
             );
             submit_tx(&http_origin, &transfer_tx);
 
-            loop {
-                let blocks_processed = coord_channel
-                    .lock()
-                    .expect("Mutex poisoned")
-                    .get_stacks_blocks_processed();
-                if blocks_processed > blocks_processed_before {
-                    break;
-                }
+            while get_chain_info(&naka_conf).stacks_tip_height <= height_before {
                 thread::sleep(Duration::from_millis(100));
             }
 
@@ -2941,18 +2950,14 @@ fn multiple_miners() {
     for tenure_ix in 0..contention_tenures {
         info!("Mining tenure {tenure_ix}");
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         let mut last_tip = BlockHeaderHash([0x00; 32]);
         let mut last_tip_height = 0;
 
         // mine the interim blocks
         for interim_block_ix in 0..inter_blocks_per_tenure {
-            let blocks_processed_before = coord_channel
-                .lock()
-                .expect("Mutex poisoned")
-                .get_stacks_blocks_processed();
+            let height_before = get_chain_info(&naka_conf).stacks_tip_height;
             // submit a tx so that the miner will mine an extra block
             let sender_nonce = tenure_ix * inter_blocks_per_tenure + interim_block_ix;
             let transfer_tx = make_stacks_transfer_serialized(
@@ -2966,11 +2971,7 @@ fn multiple_miners() {
             submit_tx(&http_origin, &transfer_tx);
 
             wait_for(20, || {
-                let blocks_processed = coord_channel
-                    .lock()
-                    .expect("Mutex poisoned")
-                    .get_stacks_blocks_processed();
-                Ok(blocks_processed > blocks_processed_before)
+                Ok(get_chain_info(&naka_conf).stacks_tip_height > height_before)
             })
             .unwrap();
 
@@ -3088,8 +3089,7 @@ fn multiple_miners() {
         .unwrap_or_else(|e| panic!("Timed out waiting for {winner_name} to commit: {e}"));
         winner_counters.skip_commit_op.set(true);
 
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         let tip_sn = SortitionDB::get_canonical_burn_chain_tip(sortdb.conn()).unwrap();
         assert!(
@@ -3109,7 +3109,7 @@ fn multiple_miners() {
     // agreeing on the chain they already built, and no further sortition
     // should move it underneath them.
     //
-    // Phase 2's last tenure only waited on node 1's coordinator, so give node
+    // Phase 2's last tenure only waited on node 1's `/v2/info`, so give node
     // 2 a chance to reach the same tip before comparing the two views.
     wait_for(60, || {
         let (Ok(info_1), Ok(info_2)) = (
@@ -4386,21 +4386,17 @@ fn follower_bootup(chain_id: Option<u32>, tenure_count: u64, inter_blocks_per_te
     for tenure_ix in 0..tenure_count {
         debug!("follower_bootup: Miner runs tenure {tenure_ix}");
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
-        let mut last_tip = BlockHeaderHash([0x00; 32]);
+        // The helper returned on the tenure-start block, so each interim wait
+        // below must see the tip move past it.
+        let mut last_tip = get_chain_info(&naka_conf).stacks_tip;
         let mut last_nonce = None;
 
         debug!("follower_bootup: Miner mines interum blocks for tenure {tenure_ix}");
 
         // mine the interim blocks
         for _ in 0..inter_blocks_per_tenure {
-            let blocks_processed_before = coord_channel
-                .lock()
-                .expect("Mutex poisoned")
-                .get_stacks_blocks_processed();
-
             let account = loop {
                 // submit a tx so that the miner will mine an extra block
                 let Ok(account) = get_account_result(&http_origin, &sender_addr) else {
@@ -4455,16 +4451,6 @@ fn follower_bootup(chain_id: Option<u32>, tenure_count: u64, inter_blocks_per_te
                         "follower_bootup: Miner stacks tip hasn't changed ({})",
                         &info.stacks_tip
                     );
-                    return Ok(false);
-                }
-
-                let blocks_processed = coord_channel
-                    .lock()
-                    .expect("Mutex poisoned")
-                    .get_stacks_blocks_processed();
-
-                if blocks_processed <= blocks_processed_before {
-                    debug!("follower_bootup: No blocks processed yet");
                     return Ok(false);
                 }
 
@@ -4651,7 +4637,7 @@ fn follower_bootup_across_multiple_cycles() {
     let target_burn_height = burnchain.reward_cycle_to_block_height(start_cycle + 2);
     while burn_height() < target_burn_height {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf)
             .expect("Timed out waiting for the miner to process a new stacks block");
         wait_for(20, || {
             Ok(commits_submitted.load(Ordering::SeqCst) > commits_before)
@@ -5940,8 +5926,7 @@ fn check_block_heights() {
     for tenure_ix in 0..tenure_count {
         info!("Mining tenure {tenure_ix}");
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // in the first tenure, make sure that the contracts are published
         if tenure_ix == 0 {
@@ -6184,7 +6169,21 @@ fn check_block_heights() {
     run_loop_thread.join().unwrap();
 }
 
-/// Test config parameter `nakamoto_attempt_time_ms`
+/// Test config parameter `nakamoto_attempt_time_ms`.
+///
+/// `nakamoto_attempt_time_ms` is the maximum time the miner may spend
+/// assembling a single block (it bounds both block building and the mempool
+/// walk). Once the deadline passes, the miner stops including transactions,
+/// proposes what it has, and leaves the rest of the mempool for the next block.
+///
+/// Subtests:
+/// 1. Blocks are produced within `nakamoto_attempt_time_ms` when there are
+///    pending transactions.
+/// 2. No blocks are produced when the mempool is empty: the attempt time
+///    bounds block assembly, it is not a block production heartbeat.
+/// 3. When the mempool holds more work than fits in `nakamoto_attempt_time_ms`,
+///    the block is cut at the deadline and the remaining transactions are
+///    mined in subsequent blocks.
 #[test]
 #[ignore]
 fn nakamoto_attempt_time() {
@@ -6236,9 +6235,9 @@ fn nakamoto_attempt_time() {
         })
         .collect::<Vec<_>>();
 
-    // only subscribe to the block proposal events
+    // only subscribe to the mined block events
     test_observer::spawn();
-    test_observer::register(&mut naka_conf, &[EventKeyType::BlockProposal]);
+    test_observer::register(&mut naka_conf, &[EventKeyType::MinedBlocks]);
 
     let mut btcd_controller = BitcoinCoreController::from_stx_config(&naka_conf);
     btcd_controller
@@ -6308,12 +6307,12 @@ fn nakamoto_attempt_time() {
     info!("Begin subtest 1");
 
     // Subtest 1
-    // Mine nakamoto tenures with a few transactions
-    // Blocks should be produced at least every 20 seconds
+    // Blocks are produced within `nakamoto_attempt_time_ms` when there are
+    // pending transactions: for each interim block, submit a few transactions
+    // and expect a new block (and a new tip) within the attempt time.
     for _ in 0..tenure_count {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         let mut last_tip = BlockHeaderHash([0x00; 32]);
         let mut last_tip_height = 0;
@@ -6322,10 +6321,7 @@ fn nakamoto_attempt_time() {
         for tenure_count in 0..inter_blocks_per_tenure {
             debug!("nakamoto_attempt_time: begin tenure {tenure_count}");
 
-            let blocks_processed_before = coord_channel
-                .lock()
-                .expect("Mutex poisoned")
-                .get_stacks_blocks_processed();
+            let height_before = get_chain_info(&naka_conf).stacks_tip_height;
 
             let txs_per_block = 3;
             let tx_fee = 500;
@@ -6362,11 +6358,7 @@ fn nakamoto_attempt_time() {
             // Miner should have made a new block by now
             let wait_start = Instant::now();
             loop {
-                let blocks_processed = coord_channel
-                    .lock()
-                    .expect("Mutex poisoned")
-                    .get_stacks_blocks_processed();
-                if blocks_processed > blocks_processed_before {
+                if get_chain_info(&naka_conf).stacks_tip_height > height_before {
                     break;
                 }
                 // wait a little longer than what the max block time should be
@@ -6398,27 +6390,18 @@ fn nakamoto_attempt_time() {
     info!("Begin subtest 2");
 
     // Subtest 2
-    // Confirm that no blocks are mined if there are no transactions
+    // No blocks are produced when the mempool is empty: wait twice the attempt
+    // time and expect the tip to be unchanged. The attempt time bounds block
+    // assembly, it does not trigger block production.
     for _ in 0..2 {
-        let blocks_processed_before = coord_channel
-            .lock()
-            .expect("Mutex poisoned")
-            .get_stacks_blocks_processed();
-
         let info_before = get_chain_info_result(&naka_conf).unwrap();
 
         // Wait long enough for a block to be mined
         thread::sleep(Duration::from_millis(nakamoto_attempt_time_ms * 2));
 
-        let blocks_processed = coord_channel
-            .lock()
-            .expect("Mutex poisoned")
-            .get_stacks_blocks_processed();
-
         let info = get_chain_info_result(&naka_conf).unwrap();
 
         // Assert that no block was mined while waiting
-        assert_eq!(blocks_processed, blocks_processed_before);
         assert_eq!(info.stacks_tip, info_before.stacks_tip);
         assert_eq!(info.stacks_tip_height, info_before.stacks_tip_height);
     }
@@ -6426,14 +6409,22 @@ fn nakamoto_attempt_time() {
     info!("Begin subtest 3");
 
     // Subtest 3
-    // Add more than `nakamoto_attempt_time_ms` worth of transactions into mempool
-    // Multiple blocks should be mined
+    // The block is cut at the deadline: when the mempool holds more work than
+    // fits in `nakamoto_attempt_time_ms`, the miner must stop assembling the
+    // block once the deadline passes and mine the remaining transactions in
+    // subsequent blocks. The transactions fit in a single block size-wise, so
+    // the attempt deadline is the only reason for splitting them.
     let info_before = get_chain_info_result(&naka_conf).unwrap();
 
     let blocks_processed_before = coord_channel
         .lock()
         .expect("Mutex poisoned")
         .get_stacks_blocks_processed();
+
+    // Stall the miner so that the mempool is fully populated before it starts
+    // walking it. Otherwise the miner races the submission loop below.
+    fault_injection_stall_miner();
+    let mined_blocks_before = test_observer::get_mined_nakamoto_blocks().len();
 
     let tx_limit = 1000;
     let tx_fee = 500;
@@ -6470,20 +6461,62 @@ fn nakamoto_attempt_time() {
 
     info!("Subtest 3 sent all transactions");
 
-    // Make sure that these transactions *could* fit into a single block
+    // Make sure that these transactions *could* fit into a single block,
+    // so the only reason to split them across blocks is the attempt deadline
     assert!(tx_total_size < MAX_BLOCK_LEN as usize);
 
-    // Wait long enough for 2 blocks to be made
-    thread::sleep(Duration::from_millis(nakamoto_attempt_time_ms * 2 + 100));
+    // Processing a stx-transfer takes ~1ms, so 1000 of them would never reach
+    // the deadline. Hold the first transaction of the mempool walk past
+    // `nakamoto_attempt_time_ms` to make this block assembly exceed it.
+    TEST_TX_STALL.set(true);
+    fault_injection_unstall_miner();
+    thread::sleep(Duration::from_millis(nakamoto_attempt_time_ms + 5_000));
+    TEST_TX_STALL.set(false);
 
-    // Check that 2 blocks were made
-    let blocks_processed = coord_channel
-        .lock()
-        .expect("Mutex poisoned")
-        .get_stacks_blocks_processed();
+    // Mined block events of this subtest, deduplicated in case of re-mining
+    let get_subtest_mined_blocks = || {
+        let mut seen = HashSet::new();
+        test_observer::get_mined_nakamoto_blocks()
+            .into_iter()
+            .skip(mined_blocks_before)
+            .filter(|block| seen.insert(block.block_hash.clone()))
+            .collect::<Vec<_>>()
+    };
+    // `tx_events` also reports transactions that failed processing, so only
+    // count the ones actually included in the block
+    let count_mined_txs = |block: &MinedNakamotoBlockEvent| {
+        block
+            .tx_events
+            .iter()
+            .filter(|event| matches!(event, TransactionEvent::Success(_)))
+            .count()
+    };
 
-    let blocks_mined = blocks_processed - blocks_processed_before;
-    assert!(blocks_mined > 2);
+    // Wait for all the transactions to be mined and the blocks processed
+    wait_for(60, || {
+        let mined_blocks = get_subtest_mined_blocks();
+        let mined_txs: usize = mined_blocks.iter().map(count_mined_txs).sum();
+        let blocks_processed = coord_channel
+            .lock()
+            .expect("Mutex poisoned")
+            .get_stacks_blocks_processed();
+        Ok(mined_txs >= tx_limit
+            && blocks_processed - blocks_processed_before >= mined_blocks.len() as u64)
+    })
+    .expect("Timed out waiting for all the transactions to be mined");
+
+    let mined_blocks = get_subtest_mined_blocks();
+    let tx_counts: Vec<_> = mined_blocks.iter().map(count_mined_txs).collect();
+    info!("Subtest 3 mined blocks"; "tx_counts" => ?tx_counts);
+
+    assert!(
+        mined_blocks.len() >= 2,
+        "Expected the transactions to be split across multiple blocks, got {tx_counts:?}"
+    );
+    assert!(
+        tx_counts[0] < tx_limit,
+        "First block should have been cut at the attempt deadline, got {tx_counts:?}"
+    );
 
     let info = get_chain_info_result(&naka_conf).unwrap();
     assert_ne!(info.stacks_tip, info_before.stacks_tip);
@@ -7446,7 +7479,7 @@ fn continue_tenure_extend() {
     // Mine a regular nakamoto tenure
     next_block_and_mine_commit(&btc_regtest_controller, 60, &naka_conf, &counters).unwrap();
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
     // assert that this produces a sortition with a winner
     //  (because the commit was submitted before the commits were paused!)
@@ -8401,7 +8434,7 @@ fn check_block_info() {
     submit_tx(&http_origin, &contract_tx3);
 
     // sleep to ensure seconds have changed
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
     // make sure that the contracts are published
     wait_for(30, || {
@@ -8457,7 +8490,7 @@ fn check_block_info() {
     let last_tenure_start_block_ht = last_tenure_start_block_header.stacks_block_height.into();
 
     // lets issue the next bitcoin block
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
     let info = get_chain_info(&naka_conf);
     info!("Chain info: {info:?}");
@@ -9007,7 +9040,7 @@ fn check_block_info_rewards() {
     sender_nonce += 1;
     submit_tx(&http_origin, &contract_tx3);
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
     // Sleep to ensure the seconds have changed
     thread::sleep(Duration::from_secs(1));
@@ -9507,7 +9540,7 @@ fn run_mock_mining_ongoing_tenure_boot_test(check_empty_sortition_recovery: bool
     wait_for_first_naka_block_commit(60, &commits_submitted);
 
     // Mine the next burn block so the regular miner starts a new tenure before the follower boots.
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf)
         .expect("Failed to mine initial tenure start block");
 
     let mut follower_conf = naka_conf.clone();
@@ -9565,7 +9598,7 @@ fn run_mock_mining_ongoing_tenure_boot_test(check_empty_sortition_recovery: bool
     follower_run_loop_stopper.store(false, Ordering::SeqCst);
     follower_thread.join().unwrap();
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf)
         .expect("Failed to mine a tenure-start block while follower was offline");
 
     // Mine an interim block in the same tenure while follower is still offline.
@@ -10592,8 +10625,7 @@ fn sip029_coinbase_change() {
     // mine until burnchain height 270
     loop {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
         wait_for(20, || {
             Ok(commits_submitted.load(Ordering::SeqCst) > commits_before)
         })
@@ -11616,7 +11648,7 @@ fn miner_stop_reason_reported_to_prometheus() {
     blind_signer(&conf, &signers, &counters);
     wait_for_first_naka_block_commit(60, &commits_submitted);
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &conf)
         .expect("failed to mine block");
 
     // --- Wait for prometheus to report no_transactions ---
@@ -12838,7 +12870,7 @@ fn handle_considered_txs_foreign_key_failure() {
 
     wait_for_first_naka_block_commit(60, &commits_submitted);
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
     let good_transfer_tx = make_stacks_transfer_serialized(
         &good_sender_sk,
@@ -13140,8 +13172,7 @@ fn test_sip_031_activation() {
     // mine until epoch 3.2 height
     loop {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
         wait_for(20, || {
             Ok(commits_submitted.load(Ordering::SeqCst) > commits_before)
         })
@@ -13452,8 +13483,7 @@ fn test_sip_031_last_phase() {
     // mine until epoch 3.2 height
     loop {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
         wait_for(20, || {
             Ok(commits_submitted.load(Ordering::SeqCst) > commits_before)
         })
@@ -13778,8 +13808,7 @@ fn test_sip_031_last_phase_out_of_epoch() {
     // mine until epoch 3.2 height
     loop {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
         wait_for(20, || {
             Ok(commits_submitted.load(Ordering::SeqCst) > commits_before)
         })
@@ -13977,8 +14006,7 @@ fn test_sip_031_last_phase_coinbase_matches_activation() {
     // mine until epoch 3.2 height
     loop {
         let commits_before = commits_submitted.load(Ordering::SeqCst);
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
         wait_for(20, || {
             Ok(commits_submitted.load(Ordering::SeqCst) > commits_before)
         })
@@ -14349,8 +14377,7 @@ fn test_epoch_3_3_activation() {
     // mine until epoch 3.3 height
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // wait for the observer to process the new block
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
@@ -15186,8 +15213,7 @@ fn check_block_time_keyword() {
     // mine until epoch 3.3 height
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // wait for the observer to process the new block
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
@@ -15264,7 +15290,7 @@ fn check_block_time_keyword() {
     })
     .expect("Timed out waiting for contracts to publish");
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &naka_conf).unwrap();
 
     let deploy_time_value = get_constant(&naka_conf, &sender_addr, contract_name, "deploy-time");
     let deploy_time = deploy_time_value.clone().expect_u128().unwrap();
@@ -15480,8 +15506,7 @@ fn check_sip040_post_conditions() {
             burn_height < epoch34_start,
             "Missed epoch 3.3 window at burn height {burn_height}"
         );
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
     }
 
     let mut sender_nonce = 0;
@@ -15583,8 +15608,7 @@ fn check_sip040_post_conditions() {
         if burn_height >= epoch34_start {
             break;
         }
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
     }
 
     // Simple `originator` mode transaction should now be accepted
@@ -15967,8 +15991,7 @@ fn check_with_stacking_allowances_delegate_stx() {
     // mine until epoch 3.3 height
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // wait for the observer to process the new block
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
@@ -16059,7 +16082,7 @@ fn check_with_stacking_allowances_delegate_stx() {
     })
     .expect("Timed out waiting for contracts to publish");
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &naka_conf).unwrap();
 
     test_observer::clear();
 
@@ -16376,8 +16399,7 @@ fn check_with_stacking_allowances_stack_stx() {
     // mine until epoch 3.3 height
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // wait for the observer to process the new block
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
@@ -16484,7 +16506,7 @@ fn check_with_stacking_allowances_stack_stx() {
     })
     .expect("Timed out waiting for contracts to publish");
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &naka_conf).unwrap();
 
     let block_height = btc_regtest_controller.get_headers_height();
     let reward_cycle = btc_regtest_controller
@@ -16974,8 +16996,7 @@ fn check_restrict_assets_rollback() {
     // mine until epoch 3.3 height
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // wait for the observer to process the new block
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
@@ -17173,7 +17194,7 @@ fn check_restrict_assets_rollback() {
     })
     .expect("Timed out waiting for contracts to publish");
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &naka_conf).unwrap();
 
     let mut sender_balance = get_account(&http_origin, &sender_addr).balance;
     let mut recipient_balance = get_account(&http_origin, &recipient).balance;
@@ -17693,8 +17714,7 @@ fn check_as_contract_rollback() {
     // mine until epoch 3.3 height
     loop {
         let blocks_before = test_observer::get_blocks().len();
-        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &coord_channel)
-            .unwrap();
+        next_block_and_process_new_stacks_block(&btc_regtest_controller, 60, &naka_conf).unwrap();
 
         // wait for the observer to process the new block
         wait_for(30, || Ok(test_observer::get_blocks().len() > blocks_before))
@@ -17891,7 +17911,7 @@ fn check_as_contract_rollback() {
     })
     .expect("Timed out waiting for contracts to publish");
 
-    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &coord_channel).unwrap();
+    next_block_and_process_new_stacks_block(&btc_regtest_controller, 30, &naka_conf).unwrap();
 
     let mut contract_balance = get_account(&http_origin, &contract_addr).balance;
     let mut recipient_balance = get_account(&http_origin, &recipient).balance;

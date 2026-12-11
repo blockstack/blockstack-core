@@ -1,0 +1,7 @@
+{
+  "min_release": "4.0",
+  "baselines": [
+    {"rank": 0, "required": true},
+    {"rank": 1, "required": false}
+  ]
+}

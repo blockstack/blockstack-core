@@ -13,6 +13,7 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 mod commands;
+pub mod cross_version;
 pub mod v0;
 
 use std::collections::{HashMap, HashSet};
@@ -28,9 +29,10 @@ use clarity::boot_util::boot_code_id;
 use clarity::vm::types::PrincipalData;
 use clarity::vm::Value;
 use libsigner::v0::messages::{
-    BlockAccepted, BlockResponse, MessageSlotID, PeerInfo, SignerMessage,
+    BlockAccepted, BlockResponse, MessageSlotID, PeerInfo, SignerMessage, StateMachineUpdate,
+    StateMachineUpdateContent, StateMachineUpdateMinerState,
 };
-use libsigner::v0::signer_state::MinerState;
+use libsigner::v0::signer_state::{GlobalStateEvaluator, MinerState};
 use libsigner::{BlockProposal, SignerEntries, SignerEventTrait};
 use serde::{Deserialize, Serialize};
 use stacks::chainstate::coordinator::comm::CoordinatorChannels;
@@ -45,7 +47,7 @@ use stacks::core::test_util::{
 use stacks::net::api::postblock_proposal::{
     BlockValidateOk, BlockValidateReject, BlockValidateResponse,
 };
-use stacks::types::chainstate::{StacksAddress, StacksBlockId, StacksPublicKey};
+use stacks::types::chainstate::{ConsensusHash, StacksAddress, StacksBlockId, StacksPublicKey};
 use stacks::types::PrivateKey;
 use stacks::util::get_epoch_time_secs;
 use stacks::util::hash::MerkleHashFunc;
@@ -159,6 +161,15 @@ pub trait SpawnedSignerTrait {
     fn try_recv(&self) -> Self::ReceiveResult;
     fn stop(self) -> Option<Self::StopResult>;
     fn state_info_from_recv_result(result: Self::ReceiveResult) -> Option<StateInfo>;
+    /// Whether this signer answers `/status` requests with a `StateInfo` through
+    /// `try_recv`. Signers running as separate processes do not, and the harness
+    /// skips them wherever it waits on signer state.
+    fn reports_state(&self) -> bool {
+        true
+    }
+    /// The highest signer protocol version the harness should expect this signer
+    /// to advertise.
+    fn supported_protocol_version(&self) -> u64;
 }
 
 impl<S: Signer<T> + Send + 'static, T: SignerEventTrait + 'static> SpawnedSignerTrait
@@ -189,6 +200,41 @@ impl<S: Signer<T> + Send + 'static, T: SignerEventTrait + 'static> SpawnedSigner
         let SignerResult::StatusCheck(state_info) = results;
         Some(state_info)
     }
+
+    fn supported_protocol_version(&self) -> u64 {
+        self.config.supported_signer_protocol_version
+    }
+}
+
+/// The active protocol version a reward set with the given `weights` agrees
+/// on when each signer in `local_versions` advertises that locally supported
+/// version, or `None` if no version reaches the agreement threshold. This asks
+/// production's own [`GlobalStateEvaluator`], so the tests cannot drift from
+/// the rule the signers apply.
+pub fn agreed_protocol_version(
+    local_versions: &[(StacksAddress, u64)],
+    weights: HashMap<StacksAddress, u32>,
+) -> Option<u64> {
+    let address_updates = local_versions
+        .iter()
+        .map(|(address, local_version)| {
+            // The evaluator reads only the locally supported version. Active
+            // version 0 with V0 content is a valid update for any of them.
+            let update = StateMachineUpdate::new(
+                0,
+                *local_version,
+                StateMachineUpdateContent::V0 {
+                    burn_block: ConsensusHash([0; 20]),
+                    burn_block_height: 0,
+                    current_miner: StateMachineUpdateMinerState::NoValidMiner,
+                },
+            )
+            .expect("V0 content is valid for active version 0");
+            (address.clone(), update)
+        })
+        .collect();
+    GlobalStateEvaluator::new(address_updates, weights)
+        .determine_latest_supported_signer_protocol_version()
 }
 
 impl<Z: SpawnedSignerTrait> SignerTest<Z> {
@@ -502,8 +548,19 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
         }
     }
 
+    /// Indices of the spawned signers that never report state, so waits on
+    /// signer state treat them as already finished.
+    fn opaque_signers(&self) -> HashSet<usize> {
+        self.spawned_signers
+            .iter()
+            .enumerate()
+            .filter(|(_, signer)| !signer.reports_state())
+            .map(|(ix, _)| ix)
+            .collect()
+    }
+
     pub fn wait_for_registered(&self) {
-        let mut finished_signers = HashSet::new();
+        let mut finished_signers = self.opaque_signers();
         wait_for(240, || {
             self.send_status_request(&finished_signers);
             thread::sleep(Duration::from_secs(1));
@@ -523,7 +580,7 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
 
     /// Send a status request to the signers to ensure they are registered for both reward cycles.
     pub fn wait_for_registered_both_reward_cycles(&self) {
-        let mut finished_signers = HashSet::new();
+        let mut finished_signers = self.opaque_signers();
         wait_for(240, || {
             self.send_status_request(&finished_signers);
             thread::sleep(Duration::from_secs(1));
@@ -549,7 +606,7 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
     }
 
     pub fn wait_for_cycle(&self, timeout_secs: u64, reward_cycle: u64) {
-        let mut finished_signers = HashSet::new();
+        let mut finished_signers = self.opaque_signers();
         wait_for(timeout_secs, || {
             self.send_status_request(&finished_signers);
             thread::sleep(Duration::from_secs(1));
@@ -1074,9 +1131,10 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
     }
 
     /// Get status check results (if returned) from each signer (blocks on the receipt)
-    /// Returns Some() or None() for each signer, in order of `self.spawned_signers`
+    /// Returns the states in order of `self.spawned_signers`, leaving out signers
+    /// that do not report state.
     pub fn get_all_states(&self) -> Vec<StateInfo> {
-        let mut finished_signers = HashSet::new();
+        let mut finished_signers = self.opaque_signers();
         let mut output_states = Vec::new();
         let mut sent_request = false;
         wait_for(120, || {
@@ -1138,7 +1196,7 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
     pub fn get_states(&self, exclude: &HashSet<usize>) -> Vec<Option<StateInfo>> {
         let mut output = Vec::new();
         for (ix, signer) in self.spawned_signers.iter().enumerate() {
-            if exclude.contains(&ix) {
+            if exclude.contains(&ix) || !signer.reports_state() {
                 output.push(None);
                 continue;
             }
@@ -1435,43 +1493,41 @@ impl<Z: SpawnedSignerTrait> SignerTest<Z> {
     pub fn signer_addresses_versions(&self) -> Vec<(StacksAddress, u64)> {
         self.signer_stacks_private_keys
             .iter()
-            .zip(self.signer_configs.clone())
-            .map(|(privk, config)| {
+            .zip(self.spawned_signers.iter())
+            .map(|(privk, signer)| {
                 let public_key = StacksPublicKey::from_private(privk);
                 let pinned_versions = TEST_PIN_SUPPORTED_SIGNER_PROTOCOL_VERSION.get();
                 let version = if let Some(pinned_version) = pinned_versions.get(&public_key) {
                     *pinned_version
                 } else {
-                    config.supported_signer_protocol_version
+                    signer.supported_protocol_version()
                 };
                 (StacksAddress::p2pkh(false, &public_key), version)
             })
             .collect()
     }
 
-    /// Get the signer addresses and corresponding majority versions
+    /// The weight of each signer in the current reward set, by address: the
+    /// same source each signer builds its `address_weights` from.
+    pub fn current_reward_set_weights(&self) -> HashMap<StacksAddress, u32> {
+        let reward_cycle = self.get_current_reward_cycle();
+        SignerEntries::parse(false, &self.get_reward_set_signers(reward_cycle))
+            .expect("Failed to parse the reward set signers")
+            .signer_addr_to_weight
+    }
+
+    /// Get the signer addresses, each paired with the active protocol version
+    /// the current reward set should agree on (see [`agreed_protocol_version`]).
+    /// If the versions these signers advertise do not carry the reward set,
+    /// each keeps its own version.
     pub fn signer_addresses_versions_majority(&self) -> Vec<(StacksAddress, u64)> {
         let mut signer_address_versions = self.signer_addresses_versions();
-        let majority = (signer_address_versions.len() * 7 / 10) as u64;
-        let mut protocol_versions = HashMap::new();
-        for (_, version) in &self.signer_addresses_versions() {
-            let entry = protocol_versions.entry(*version).or_insert_with(|| 0);
-            *entry += 1;
-        }
-
-        // find the highest version number supported by a threshold number of signers
-        let mut protocol_versions: Vec<_> = protocol_versions.into_iter().collect();
-        protocol_versions.sort_by_key(|(version, _)| *version);
-        let mut total_weight_support = 0;
-        for (version, weight_support) in protocol_versions.into_iter().rev() {
-            total_weight_support += weight_support;
-            if total_weight_support > majority {
-                // We need to actually overwrite the versions passed in since the signers will go with the majority value if they can
-                signer_address_versions
-                    .iter_mut()
-                    .for_each(|(_, v)| *v = version);
-                break;
-            }
+        let weights = self.current_reward_set_weights();
+        if let Some(active_version) = agreed_protocol_version(&signer_address_versions, weights) {
+            // Overwrite the versions passed in: signers go with the agreed value.
+            signer_address_versions
+                .iter_mut()
+                .for_each(|(_, version)| *version = active_version);
         }
         signer_address_versions
     }

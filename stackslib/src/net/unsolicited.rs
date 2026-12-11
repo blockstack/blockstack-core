@@ -488,10 +488,9 @@ impl PeerNetwork {
         buffer: bool,
     ) -> (bool, bool) {
         match payload {
-            // Explicitly match obsolete Stacks v2 messages.
-            // Although they could fall under `_` match, listing them here documents
-            // that they are intentionally dropped. Remove once support for
-            // these messages is removed from the codebase.
+            // Obsolete Stacks v2 messages are dropped: they are neither buffered nor forwarded
+            // to the relayer.  Remove once support for these messages is removed from the
+            // codebase.
             StacksMessageType::BlocksAvailable(_)
             | StacksMessageType::MicroblocksAvailable(_)
             | StacksMessageType::Blocks(_)
@@ -689,7 +688,7 @@ impl PeerNetwork {
                         &neighbor_key
                     );
                 }
-                true
+                relay
             });
             !inbox.messages.is_empty()
         });

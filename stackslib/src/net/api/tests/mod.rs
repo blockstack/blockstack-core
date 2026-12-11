@@ -96,6 +96,7 @@ mod getsigner;
 mod getsortition;
 mod getstackerdbchunk;
 mod getstackerdbmetadata;
+mod getstackersetcalculationblock;
 mod getstxtransfercost;
 mod gettenure;
 mod gettenureblocks;

@@ -1,0 +1,1 @@
+Drop pushed epoch 2.x blocks and microblocks, and announcements of them, on receipt instead of forwarding them to the relayer. Epoch 2.x blocks and microblocks are now only obtained by downloading them.

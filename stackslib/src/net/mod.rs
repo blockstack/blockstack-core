@@ -104,6 +104,9 @@ pub mod relay;
 pub mod rpc;
 pub mod server;
 pub mod stackerdb;
+/// Abstracts the transport under the p2p network (accepting, opening, and moving bytes over
+/// connections to remote peers), so that it can be swapped out.
+pub mod transport;
 pub mod unsolicited;
 
 pub use crate::net::neighbors::{NeighborComms, PeerNetworkComms};
@@ -4138,28 +4141,6 @@ pub mod test {
             self.chain.stacks_node = Some(stacks_node);
             self.chain.sortdb = Some(sortdb);
             self.mempool = Some(mempool);
-            res
-        }
-
-        pub fn with_mining_state<F, R>(&mut self, f: F) -> Result<R, net_error>
-        where
-            F: FnOnce(
-                &mut SortitionDB,
-                &mut TestMiner,
-                &mut TestMiner,
-                &mut TestStacksNode,
-            ) -> Result<R, net_error>,
-        {
-            let mut stacks_node = self.chain.stacks_node.take().unwrap();
-            let mut sortdb = self.chain.sortdb.take().unwrap();
-            let res = f(
-                &mut sortdb,
-                &mut self.chain.miner,
-                &mut self.config.chain_config.spending_account,
-                &mut stacks_node,
-            );
-            self.chain.sortdb = Some(sortdb);
-            self.chain.stacks_node = Some(stacks_node);
             res
         }
 

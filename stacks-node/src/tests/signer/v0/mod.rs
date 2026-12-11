@@ -117,6 +117,7 @@ use crate::tests::signer::SpawnedSignerTrait;
 use crate::tests::{self, gen_random_port};
 use crate::{nakamoto_node, BitcoinRegtestController, Config, Keychain};
 
+pub mod block_pushed_upload_failure;
 pub mod capitulate_parent_tenure_view;
 pub mod epoch_4_0_multi_miner_distribution;
 pub mod epoch_4_0_reorg;
@@ -5519,7 +5520,7 @@ fn block_commit_delay() {
     next_block_and_process_new_stacks_block(
         &signer_test.running_nodes.btc_regtest_controller,
         60,
-        &signer_test.running_nodes.coord_channel,
+        &signer_test.running_nodes.conf,
     )
     .expect("Failed to mine first block");
 
