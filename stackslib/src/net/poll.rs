@@ -955,10 +955,11 @@ mod test {
         backlog.restore_nofile_limit();
 
         // no new connection arrives, so the server gets no new event, but the queued connections
-        // are accepted anyway
+        // are accepted anyway.  Linux leaves the connection whose `accept()` failed queued, but
+        // macOS drops it, so expect at least the ones behind it.
         let poll_states = backlog.ns.poll(100).unwrap();
         let state = poll_states.get(&backlog.server_event_id).unwrap();
-        assert_eq!(state.new.len(), AcceptBacklog::QUEUED);
+        assert!(state.new.len() >= AcceptBacklog::QUEUED - 1);
     }
 
     #[test]
