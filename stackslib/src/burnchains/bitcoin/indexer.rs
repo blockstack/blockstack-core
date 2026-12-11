@@ -81,20 +81,6 @@ pub fn network_id_to_bytes(network_id: BitcoinNetworkType) -> u32 {
     }
 }
 
-impl TryFrom<u32> for BitcoinNetworkType {
-    type Error = &'static str;
-
-    fn try_from(value: u32) -> Result<BitcoinNetworkType, Self::Error> {
-        match value {
-            BITCOIN_MAINNET => Ok(BitcoinNetworkType::Mainnet),
-            BITCOIN_TESTNET => Ok(BitcoinNetworkType::Testnet),
-            BITCOIN_REGTEST => Ok(BitcoinNetworkType::Regtest),
-            BITCOIN_SIGNET => Ok(BitcoinNetworkType::Signet),
-            _ => Err("Invalid network type"),
-        }
-    }
-}
-
 /// Get the default epochs definitions for the given BitcoinNetworkType.
 /// Should *not* be used except by the BitcoinIndexer when no epochs vector
 /// was specified.

@@ -379,7 +379,7 @@ impl BurnchainSigner {
 
 impl BurnchainRecipient {
     pub fn try_from_bitcoin_output(o: &BitcoinTxOutput) -> Option<BurnchainRecipient> {
-        PoxAddress::try_from_bitcoin_output(o).map(|pox_addr| BurnchainRecipient {
+        PoxAddress::try_from_bitcoin_address(&o.address).map(|pox_addr| BurnchainRecipient {
             address: pox_addr,
             amount: o.units,
         })

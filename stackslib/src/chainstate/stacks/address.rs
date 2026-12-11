@@ -27,9 +27,8 @@ use crate::burnchains::bitcoin::address::{
     to_c32_version_byte, BitcoinAddress, LegacyBitcoinAddress, LegacyBitcoinAddressType,
     SegwitBitcoinAddress,
 };
-use crate::burnchains::bitcoin::{BitcoinNetworkType, BitcoinTxOutput};
+use crate::burnchains::bitcoin::BitcoinNetworkType;
 use crate::burnchains::Address;
-use crate::util_lib::boot::boot_code_addr;
 
 pub trait StacksAddressExtensions {
     fn to_b58(self) -> String;
@@ -467,10 +466,7 @@ impl PoxAddress {
     // Convert from a B58 encoded bitcoin address
     pub fn from_b58(input: &str) -> Option<Self> {
         let btc_addr = BitcoinAddress::from_string(input)?;
-        PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-            address: btc_addr,
-            units: 0,
-        })
+        PoxAddress::try_from_bitcoin_address(&btc_addr)
     }
 
     /// Convert this PoxAddress into a Bitcoin tx output
@@ -505,9 +501,9 @@ impl PoxAddress {
         }
     }
 
-    /// Try instantiating a PoxAddress from a Bitcoin tx output
-    pub fn try_from_bitcoin_output(o: &BitcoinTxOutput) -> Option<PoxAddress> {
-        match &o.address {
+    /// Try instantiating a PoxAddress from the address of a Bitcoin tx output
+    pub fn try_from_bitcoin_address(btc_addr: &BitcoinAddress) -> Option<PoxAddress> {
+        match btc_addr {
             BitcoinAddress::Legacy(ref legacy_addr) => {
                 let addr = StacksAddress::from_legacy_bitcoin_address(legacy_addr);
                 let pox_addr = PoxAddress::Standard(addr, None);
@@ -539,7 +535,7 @@ impl StacksAddressExtensions for StacksAddress {
     /// is this a boot code address, if the supplied address is mainnet or testnet,
     ///  it checks against the appropriate the boot code addr
     fn is_boot_code_addr(&self) -> bool {
-        self == &boot_code_addr(self.is_mainnet())
+        self == &StacksAddress::burn_address(self.is_mainnet())
     }
 
     /// Convert from a Bitcoin address
@@ -567,14 +563,25 @@ impl StacksAddressExtensions for StacksAddress {
 
 #[cfg(test)]
 mod test {
-    use clarity::vm::types::BuffData;
-    use stacks_common::util::hash::*;
+    use stacks_common::address::AddressHashMode;
+    use stacks_common::types::chainstate::StacksAddress;
+    use stacks_common::util::hash::Hash160;
     use stacks_common::util::secp256k1::Secp256k1PublicKey as PubKey;
 
-    use super::*;
-    use crate::burnchains::bitcoin::BitcoinNetworkType;
-    use crate::chainstate::stacks::*;
+    use super::StacksAddressExtensions;
     use crate::net::codec::test::check_codec_and_corruption;
+    use crate::util_lib::boot::boot_code_addr;
+
+    #[test]
+    fn is_boot_code_addr_matches_boot_code_addr() {
+        for mainnet in [true, false] {
+            let boot_addr = boot_code_addr(mainnet);
+            assert!(boot_addr.is_boot_code_addr());
+
+            let other = StacksAddress::new(boot_addr.version(), Hash160([0x01; 20])).unwrap();
+            assert!(!other.is_boot_code_addr());
+        }
+    }
 
     #[test]
     fn tx_stacks_address_codec() {
@@ -730,6 +737,18 @@ mod test {
                                                                                                  PubKey::from_hex("04ef2340518b5867b23598a9cf74611f8b98064f7d55cdb8c107c67b5efcbc5c771f112f919b00a6c6c5f51f7c63e1762fe9fac9b66ec75a053db7f51f4a52712b").unwrap()]),
                    None);
     }
+}
+
+#[cfg(test)]
+mod pox_address_tests {
+    use clarity::vm::types::BuffData;
+    use stacks_common::address::{
+        C32_ADDRESS_VERSION_MAINNET_MULTISIG, C32_ADDRESS_VERSION_MAINNET_SINGLESIG,
+        C32_ADDRESS_VERSION_TESTNET_MULTISIG, C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
+    };
+    use stacks_common::util::hash::hex_bytes;
+
+    use super::*;
 
     fn make_pox_addr_raw(version: u8, bytes: Vec<u8>) -> Value {
         Value::Tuple(
@@ -1253,16 +1272,15 @@ mod test {
     }
 
     #[test]
-    fn test_try_from_bitcoin_output() {
+    fn test_try_from_bitcoin_address() {
         assert_eq!(
-            PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                address: BitcoinAddress::from_scriptpubkey(
+            PoxAddress::try_from_bitcoin_address(
+                &BitcoinAddress::from_scriptpubkey(
                     BitcoinNetworkType::Mainnet,
                     &hex_bytes("76a914010101010101010101010101010101010101010188ac").unwrap()
                 )
-                .unwrap(),
-                units: 123
-            })
+                .unwrap()
+            )
             .unwrap(),
             PoxAddress::Standard(
                 StacksAddress::new(C32_ADDRESS_VERSION_MAINNET_SINGLESIG, Hash160([0x01; 20]))
@@ -1271,14 +1289,13 @@ mod test {
             )
         );
         assert_eq!(
-            PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                address: BitcoinAddress::from_scriptpubkey(
+            PoxAddress::try_from_bitcoin_address(
+                &BitcoinAddress::from_scriptpubkey(
                     BitcoinNetworkType::Mainnet,
                     &hex_bytes("a914010101010101010101010101010101010101010187").unwrap()
                 )
-                .unwrap(),
-                units: 123
-            })
+                .unwrap()
+            )
             .unwrap(),
             PoxAddress::Standard(
                 StacksAddress::new(C32_ADDRESS_VERSION_MAINNET_MULTISIG, Hash160([0x01; 20]))
@@ -1287,44 +1304,41 @@ mod test {
             )
         );
         assert_eq!(
-            PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                address: BitcoinAddress::from_scriptpubkey(
+            PoxAddress::try_from_bitcoin_address(
+                &BitcoinAddress::from_scriptpubkey(
                     BitcoinNetworkType::Mainnet,
                     &hex_bytes("00140101010101010101010101010101010101010101").unwrap()
                 )
-                .unwrap(),
-                units: 123
-            })
+                .unwrap()
+            )
             .unwrap(),
             PoxAddress::Addr20(true, PoxAddressType20::P2WPKH, [0x01; 20])
         );
         assert_eq!(
-            PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                address: BitcoinAddress::from_scriptpubkey(
+            PoxAddress::try_from_bitcoin_address(
+                &BitcoinAddress::from_scriptpubkey(
                     BitcoinNetworkType::Mainnet,
                     &hex_bytes(
                         "00200101010101010101010101010101010101010101010101010101010101010101"
                     )
                     .unwrap()
                 )
-                .unwrap(),
-                units: 123
-            })
+                .unwrap()
+            )
             .unwrap(),
             PoxAddress::Addr32(true, PoxAddressType32::P2WSH, [0x01; 32])
         );
         assert_eq!(
-            PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                address: BitcoinAddress::from_scriptpubkey(
+            PoxAddress::try_from_bitcoin_address(
+                &BitcoinAddress::from_scriptpubkey(
                     BitcoinNetworkType::Mainnet,
                     &hex_bytes(
                         "51200101010101010101010101010101010101010101010101010101010101010101"
                     )
                     .unwrap()
                 )
-                .unwrap(),
-                units: 123
-            })
+                .unwrap()
+            )
             .unwrap(),
             PoxAddress::Addr32(true, PoxAddressType32::P2TR, [0x01; 32])
         );

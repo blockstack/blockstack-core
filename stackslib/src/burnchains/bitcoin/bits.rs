@@ -25,7 +25,7 @@ use crate::burnchains::bitcoin::address::{BitcoinAddress, LegacyBitcoinAddressTy
 use crate::burnchains::bitcoin::keys::BitcoinPublicKey;
 use crate::burnchains::bitcoin::{
     BitcoinInputType, BitcoinNetworkType, BitcoinTxInput, BitcoinTxInputRaw,
-    BitcoinTxInputStructured, BitcoinTxOutput, Error as btc_error,
+    BitcoinTxInputStructured, BitcoinTxOutput,
 };
 use crate::burnchains::Txid;
 
@@ -554,7 +554,7 @@ impl BitcoinTxOutput {
                 script_bytes.get(2..22)?,
             )
         } else {
-            Err(btc_error::InvalidByteSequence)
+            return None;
         };
 
         match address {

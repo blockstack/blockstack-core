@@ -1541,14 +1541,11 @@ mod tests {
     #[test]
     fn test_check_pox_waterfall_matches_parsed_burn_output() {
         fn parsed_p2pkh(network_id: BitcoinNetworkType, bytes: Hash160) -> PoxAddress {
-            PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                units: 10,
-                address: BitcoinAddress::Legacy(LegacyBitcoinAddress {
-                    addrtype: LegacyBitcoinAddressType::PublicKeyHash,
-                    network_id,
-                    bytes,
-                }),
-            })
+            PoxAddress::try_from_bitcoin_address(&BitcoinAddress::Legacy(LegacyBitcoinAddress {
+                addrtype: LegacyBitcoinAddressType::PublicKeyHash,
+                network_id,
+                bytes,
+            }))
             .expect("legacy outputs parse into a PoX address")
         }
         fn commit_with_outs(commit_outs: Vec<PoxAddress>) -> LeaderBlockCommitOp {

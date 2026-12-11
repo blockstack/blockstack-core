@@ -21,7 +21,7 @@ use stacks_common::types::chainstate::{BlockHeaderHash, BurnchainHeaderHash, VRF
 use stacks_common::util::hash::hex_bytes;
 
 use crate::burnchains::bitcoin::address::BitcoinAddress;
-use crate::burnchains::bitcoin::{BitcoinNetworkType, BitcoinTxOutput};
+use crate::burnchains::bitcoin::BitcoinNetworkType;
 use crate::burnchains::{Burnchain, BurnchainSigner, Error as BurnchainError, Txid};
 use crate::chainstate::burn::db::sortdb::{SortitionDB, SortitionHandle};
 use crate::chainstate::burn::distribution::BurnSamplePoint;
@@ -270,10 +270,7 @@ impl MinerStats {
                         "Not a recognized Bitcoin scriptpubkey: {pox_addr_hex}"
                     ));
                 };
-                let Some(pox_addr) = PoxAddress::try_from_bitcoin_output(&BitcoinTxOutput {
-                    address: bitcoin_addr.clone(),
-                    units: 1,
-                }) else {
+                let Some(pox_addr) = PoxAddress::try_from_bitcoin_address(&bitcoin_addr) else {
                     return Err(format!("Not a recognized PoX address: {bitcoin_addr}"));
                 };
                 decoded_pox_addrs.push(pox_addr);

@@ -21,13 +21,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use stacks::burnchains::bitcoin::address::{
-    BitcoinAddress, LegacyBitcoinAddress, LegacyBitcoinAddressType, SegwitBitcoinAddress,
+    BitcoinAddress, Error as BitcoinAddressError, LegacyBitcoinAddress, LegacyBitcoinAddressType,
+    SegwitBitcoinAddress,
 };
 use stacks::burnchains::bitcoin::indexer::{
     BitcoinIndexer, BitcoinIndexerConfig, BitcoinIndexerRuntime,
 };
 use stacks::burnchains::bitcoin::spv::SpvClient;
-use stacks::burnchains::bitcoin::{BitcoinNetworkType, Error as btc_error};
+use stacks::burnchains::bitcoin::BitcoinNetworkType;
 use stacks::burnchains::db::BurnchainDB;
 use stacks::burnchains::indexer::BurnchainIndexer;
 use stacks::burnchains::{
@@ -373,7 +374,7 @@ pub enum BitcoinRegtestControllerError {
     Rpc(#[from] BitcoinRpcClientError),
     /// Error related to invalid or malformed [`Secp256k1PublicKey`].
     #[error("Invalid public key: {0}")]
-    InvalidPublicKey(btc_error),
+    InvalidPublicKey(BitcoinAddressError),
     /// A descriptor import was rejected by the bitcoin node.
     #[error("Importing descriptor failed: {0}")]
     ImportDescriptors(String),
