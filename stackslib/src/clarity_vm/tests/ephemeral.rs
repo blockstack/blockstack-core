@@ -13,14 +13,21 @@
 // You should have received a copy of the GNU General Public License
 // along with this program.  If not, see <http://www.gnu.org/licenses/>.
 
+use std::collections::BTreeMap;
 use std::fs;
 
-use clarity::vm::types::StacksAddressExtensions;
-use clarity::vm::{ClarityName, ContractName};
+use clarity::vm::errors::{RuntimeError, VmExecutionError};
+use clarity::vm::events::StacksTransactionEvent;
+use clarity::vm::types::{
+    OptionalData, PrincipalData, QualifiedContractIdentifier, StacksAddressExtensions,
+    StandardPrincipalData,
+};
+use clarity::vm::{ClarityName, ContractName, Value};
 use pinny::tag;
 use proptest::prelude::*;
 use rand::seq::SliceRandom;
-use rand::thread_rng;
+use rand::{thread_rng, Rng, SeedableRng};
+use rand_chacha::ChaCha20Rng;
 use stacks_common::address::{AddressHashMode, C32_ADDRESS_VERSION_TESTNET_SINGLESIG};
 use stacks_common::types::chainstate::{
     StacksAddress, StacksBlockId, StacksPrivateKey, StacksPublicKey,
@@ -703,6 +710,24 @@ fn test_ephemeral_nakamoto_block_replay_smart_contract() {
         }
     }
 
+    boot_and_replay_nakamoto_blocks(
+        test_name,
+        private_key,
+        initial_balances,
+        boot_tenures,
+        &observer,
+    );
+}
+
+/// Boot `boot_tenures`, then replay every Nakamoto block and check its receipts match the
+/// canonical block's.
+fn boot_and_replay_nakamoto_blocks(
+    test_name: &str,
+    private_key: StacksPrivateKey,
+    initial_balances: Vec<(PrincipalData, u64)>,
+    boot_tenures: Vec<NakamotoBootTenure>,
+    observer: &TestEventObserver,
+) {
     // make malleablized blocks
     let (test_signers, test_stackers) = TestStacker::multi_signing_set(&[
         0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 3, 3,
@@ -716,7 +741,7 @@ fn test_ephemeral_nakamoto_block_replay_smart_contract() {
         .with_extra_peers(0)
         .with_initial_balances(initial_balances);
 
-    let (mut peer, _other_peers) = plan.boot_into_nakamoto_peers(boot_tenures, Some(&observer));
+    let (mut peer, _other_peers) = plan.boot_into_nakamoto_peers(boot_tenures, Some(observer));
 
     // read out all Nakamoto blocks
     let sortdb = peer.chain.sortdb.take().unwrap();
@@ -741,7 +766,592 @@ fn test_ephemeral_nakamoto_block_replay_smart_contract() {
     all_nakamoto_blocks.sort_by_key(|blk1| blk1.header.chain_length);
 
     for naka_block in all_nakamoto_blocks {
-        replay_block(&sortdb, &mut stacks_node.chainstate, naka_block, &observer);
+        replay_block(&sortdb, &mut stacks_node.chainstate, naka_block, observer);
+    }
+}
+
+fn make_signed_tx(
+    private_key: &StacksPrivateKey,
+    payload: TransactionPayload,
+    nonce: u64,
+) -> StacksTransaction {
+    let auth = TransactionAuth::from_p2pkh(private_key).unwrap();
+    let mut tx = StacksTransaction::new(TransactionVersion::Testnet, auth, payload);
+    tx.chain_id = 0x80000000;
+    tx.anchor_mode = TransactionAnchorMode::OnChainOnly;
+    tx.post_condition_mode = TransactionPostConditionMode::Allow;
+    tx.set_tx_fee(1_000);
+    tx.auth.set_origin_nonce(nonce);
+
+    let mut tx_signer = StacksTransactionSigner::new(&tx);
+    tx_signer.sign_origin(private_key).unwrap();
+    tx_signer.get_tx().unwrap()
+}
+
+const AT_BLOCK_COUNTER_CONTRACT: &str = r#"
+(define-fungible-token counter-token)
+(define-data-var counter uint u0)
+
+(define-read-only (get-counter)
+    (var-get counter))
+
+(define-read-only (get-balance (who principal))
+    (ft-get-balance counter-token who))
+
+(define-public (bump)
+    (begin
+        (var-set counter (+ (var-get counter) u1))
+        (ft-mint? counter-token u1 tx-sender)))
+"#;
+
+/// Prints a snapshot of the counter contract taken three blocks back with `at-block`.
+const AT_BLOCK_READER_CONTRACT: &str = r#"
+(define-data-var start-height uint stacks-block-height)
+
+(define-read-only (snapshot)
+    {
+        height: stacks-block-height,
+        counter: (contract-call? .at-block-counter get-counter),
+        balance: (contract-call? .at-block-counter get-balance tx-sender),
+        parent-id: (get-stacks-block-info? id-header-hash (- stacks-block-height u1)),
+    })
+
+(define-public (bump-and-look-back)
+    (begin
+        (try! (contract-call? .at-block-counter bump))
+        (print (if (> stacks-block-height (+ (var-get start-height) u2))
+            (some (at-block
+                (unwrap-panic (get-stacks-block-info? id-header-hash (- stacks-block-height u3)))
+                (snapshot)))
+            none))
+        (ok true)))
+"#;
+
+/// Number of `(some ..)` snapshots the reader printed in canonical blocks.
+fn count_at_block_snapshots(
+    observer: &TestEventObserver,
+    reader: &QualifiedContractIdentifier,
+) -> usize {
+    observer
+        .get_blocks()
+        .iter()
+        .flat_map(|block| block.receipts.iter())
+        .flat_map(|receipt| receipt.events.iter())
+        .filter(|event| {
+            let StacksTransactionEvent::SmartContractEvent(event) = event else {
+                return false;
+            };
+            &event.key.0 == reader
+                && event.key.1 == "print"
+                && matches!(event.value, Value::Optional(OptionalData { data: Some(_) }))
+        })
+        .count()
+}
+
+/// Replay must read `at-block` state at the named ancestor, not at the parent (#7713).
+#[test]
+fn test_ephemeral_nakamoto_block_replay_at_block_ancestor() {
+    let test_name = function_name!();
+    let observer = TestEventObserver::new();
+
+    let private_key = StacksPrivateKey::from_seed(&[3]);
+    let addr = StacksAddress::from_public_keys(
+        C32_ADDRESS_VERSION_TESTNET_SINGLESIG,
+        &AddressHashMode::SerializeP2PKH,
+        1,
+        &vec![StacksPublicKey::from_private(&private_key)],
+    )
+    .unwrap();
+    let initial_balances = vec![(addr.to_account_principal(), 1_000_000)];
+
+    let deploy = |name: &str, code_body: &str, nonce: u64| {
+        let payload = TransactionPayload::SmartContract(
+            TransactionSmartContract {
+                name: ContractName::try_from(name).unwrap(),
+                code_body: StacksString::from_str(code_body).unwrap(),
+            },
+            None,
+        );
+        make_signed_tx(&private_key, payload, nonce)
+    };
+    let mut nonce = 2;
+    let mut next_bump = || {
+        let payload = TransactionPayload::ContractCall(TransactionContractCall {
+            address: addr.clone(),
+            contract_name: ContractName::try_from("at-block-reader").unwrap(),
+            function_name: ClarityName::try_from("bump-and-look-back").unwrap(),
+            function_args: vec![],
+        });
+        nonce += 1;
+        make_signed_tx(&private_key, payload, nonce - 1)
+    };
+
+    let mut boot_tenures = vec![NakamotoBootTenure::Sortition(vec![
+        NakamotoBootStep::Block(vec![
+            deploy("at-block-counter", AT_BLOCK_COUNTER_CONTRACT, 0),
+            deploy("at-block-reader", AT_BLOCK_READER_CONTRACT, 1),
+            next_bump(),
+        ]),
+        NakamotoBootStep::Block(vec![next_bump()]),
+        NakamotoBootStep::Block(vec![next_bump(), next_bump()]),
+    ])];
+    for i in 1..6 {
+        let blocks = vec![
+            NakamotoBootStep::Block(vec![next_bump()]),
+            NakamotoBootStep::Block(vec![next_bump(), next_bump()]),
+        ];
+        boot_tenures.push(if i % 2 == 1 {
+            NakamotoBootTenure::NoSortition(blocks)
+        } else {
+            NakamotoBootTenure::Sortition(blocks)
+        });
+    }
+
+    boot_and_replay_nakamoto_blocks(
+        test_name,
+        private_key,
+        initial_balances,
+        boot_tenures,
+        &observer,
+    );
+
+    // The replays prove nothing unless the canonical blocks actually ran `at-block`.
+    let reader = QualifiedContractIdentifier::new(
+        StandardPrincipalData::from(addr),
+        ContractName::try_from("at-block-reader").unwrap(),
+    );
+    let snapshots = count_at_block_snapshots(&observer, &reader);
+    assert!(
+        snapshots >= 8,
+        "expected at least 8 at-block snapshots, got {snapshots}"
+    );
+}
+
+const AT_BLOCK_SIM_SEED_COUNT: u64 = 48;
+/// Set to one seed to replay only that run.
+const AT_BLOCK_SIM_SEED_ENV: &str = "STACKS_EPHEMERAL_AT_BLOCK_SIM_SEED";
+const AT_BLOCK_SIM_BLOCKS_MAX: usize = 16;
+const AT_BLOCK_SIM_KEYS: usize = 6;
+const AT_BLOCK_SIM_STEPS: usize = 48;
+const AT_BLOCK_SIM_DEPTH_MAX: usize = 3;
+/// Every height a block can have, the ephemeral block's included, plus one that no block has.
+const AT_BLOCK_SIM_HEIGHT_PROBES: u32 = AT_BLOCK_SIM_BLOCKS_MAX as u32 + 2;
+
+struct SimBlock {
+    id: StacksBlockId,
+    parent: Option<usize>,
+    height: u32,
+    writes: Vec<(String, String)>,
+    state: BTreeMap<String, String>,
+}
+
+struct SimWorld {
+    blocks: Vec<SimBlock>,
+    base: usize,
+    ephemeral_id: StacksBlockId,
+    keys: Vec<String>,
+    unknown_ids: Vec<StacksBlockId>,
+}
+
+/// Writes happen only outside `at-block`, which is read-only.
+#[derive(Debug, Clone)]
+enum SimOp {
+    Retarget(StacksBlockId),
+    Restore,
+    Write(Vec<(String, String)>),
+}
+
+#[derive(Debug, PartialEq)]
+enum SimRetarget {
+    /// Moved away from this tip.
+    Moved(StacksBlockId),
+    Rejected(StacksBlockId),
+}
+
+/// Reads after one step.  Leaves out `get_data_with_proof()`, which moves the MARF's open block
+/// without restoring it and so breaks later ancestry checks.
+#[derive(Debug, PartialEq)]
+struct SimView {
+    retarget: Option<SimRetarget>,
+    height: u32,
+    values: Vec<Option<String>>,
+    blocks_at_height: Vec<Option<StacksBlockId>>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum SimTip {
+    Ephemeral,
+    Disk(usize),
+}
+
+/// Prints the seed if the run panics.
+struct SimSeedReporter(u64);
+
+impl Drop for SimSeedReporter {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            eprintln!(
+                "ephemeral at-block simulation failed, replay with {AT_BLOCK_SIM_SEED_ENV}={}",
+                self.0
+            );
+        }
+    }
+}
+
+fn sim_block_id(tag: u8, index: u64) -> StacksBlockId {
+    let mut bytes = [tag; 32];
+    bytes[24..].copy_from_slice(&index.to_be_bytes());
+    StacksBlockId(bytes)
+}
+
+/// A random fork tree.  Each block overwrites a random subset of the keys.
+fn sim_build_world(rng: &mut ChaCha20Rng) -> SimWorld {
+    let block_count = rng.gen_range(2..=AT_BLOCK_SIM_BLOCKS_MAX);
+    let keys: Vec<String> = (0..AT_BLOCK_SIM_KEYS)
+        .map(|k| format!("sim-key-{k}"))
+        .collect();
+    let mut blocks: Vec<SimBlock> = Vec::with_capacity(block_count);
+    for index in 0..block_count {
+        let parent = (index > 0).then(|| rng.gen_range(0..index));
+        let (height, mut state) = match parent {
+            Some(p) => (blocks[p].height + 1, blocks[p].state.clone()),
+            None => (0, BTreeMap::new()),
+        };
+        let mut writes = vec![];
+        for key in keys.iter() {
+            if rng.gen_bool(0.5) {
+                writes.push((key.clone(), format!("disk-{index}-{key}")));
+            }
+        }
+        state.extend(writes.iter().cloned());
+        blocks.push(SimBlock {
+            id: sim_block_id(0xb0, index as u64),
+            parent,
+            height,
+            writes,
+            state,
+        });
+    }
+
+    SimWorld {
+        base: rng.gen_range(0..block_count),
+        blocks,
+        ephemeral_id: StacksBlockId([0xee; 32]),
+        keys,
+        unknown_ids: vec![
+            sim_block_id(0xd0, rng.gen::<u64>()),
+            StacksBlockId([0u8; 32]),
+        ],
+    }
+}
+
+impl SimWorld {
+    /// `index`, then its ancestors down to genesis.
+    fn ancestors_of(&self, index: usize) -> Vec<usize> {
+        let mut ancestors = vec![index];
+        while let Some(parent) = self.blocks[*ancestors.last().unwrap()].parent {
+            ancestors.push(parent);
+        }
+        ancestors
+    }
+
+    fn tip_of(&self, id: &StacksBlockId) -> Option<SimTip> {
+        if id == &self.ephemeral_id {
+            return Some(SimTip::Ephemeral);
+        }
+        self.ancestors_of(self.base)
+            .into_iter()
+            .find(|&i| &self.blocks[i].id == id)
+            .map(SimTip::Disk)
+    }
+
+    fn id_of(&self, tip: SimTip) -> StacksBlockId {
+        match tip {
+            SimTip::Ephemeral => self.ephemeral_id.clone(),
+            SimTip::Disk(i) => self.blocks[i].id.clone(),
+        }
+    }
+
+    /// The ephemeral tip, the base tip, an older ancestor, a block off the base's chain, or an
+    /// unknown ID.
+    fn pick_target(&self, rng: &mut ChaCha20Rng) -> StacksBlockId {
+        let ancestors = self.ancestors_of(self.base);
+        let others: Vec<usize> = (0..self.blocks.len())
+            .filter(|i| !ancestors.contains(i))
+            .collect();
+        match rng.gen_range(0..6) {
+            0 => self.ephemeral_id.clone(),
+            1 => self.blocks[self.base].id.clone(),
+            2 | 3 if ancestors.len() > 1 => self.blocks
+                [ancestors[rng.gen_range(1..ancestors.len())]]
+            .id
+            .clone(),
+            4 if !others.is_empty() => self.blocks[others[rng.gen_range(0..others.len())]]
+                .id
+                .clone(),
+            _ => self.unknown_ids[rng.gen_range(0..self.unknown_ids.len())].clone(),
+        }
+    }
+}
+
+/// Writes and `at-block` scopes nested up to `AT_BLOCK_SIM_DEPTH_MAX` deep, all restored by the
+/// end.
+fn sim_build_schedule(rng: &mut ChaCha20Rng, world: &SimWorld) -> Vec<SimOp> {
+    let mut schedule = vec![SimOp::Write(sim_writes(rng, world, 0))];
+    let mut depth = 0;
+    for step in 1..AT_BLOCK_SIM_STEPS {
+        let op = match rng.gen_range(0..20) {
+            0..=10 if depth < AT_BLOCK_SIM_DEPTH_MAX => SimOp::Retarget(world.pick_target(rng)),
+            11..=16 if depth > 0 => SimOp::Restore,
+            _ if depth == 0 => SimOp::Write(sim_writes(rng, world, step)),
+            _ => SimOp::Restore,
+        };
+        match &op {
+            SimOp::Retarget(target) if world.tip_of(target).is_some() => depth += 1,
+            SimOp::Retarget(_) | SimOp::Write(_) => {}
+            SimOp::Restore => depth -= 1,
+        }
+        schedule.push(op);
+    }
+    schedule.extend((0..depth).map(|_| SimOp::Restore));
+    schedule
+}
+
+fn sim_writes(rng: &mut ChaCha20Rng, world: &SimWorld, step: usize) -> Vec<(String, String)> {
+    world
+        .keys
+        .iter()
+        .filter(|_| rng.gen_bool(0.4))
+        .map(|key| (key.clone(), format!("ephemeral-{step}-{key}")))
+        .collect()
+}
+
+/// The reference model's view and tip after each step.
+fn sim_run_model(world: &SimWorld, schedule: &[SimOp]) -> (Vec<SimView>, Vec<SimTip>) {
+    let mut ephemeral_state = world.blocks[world.base].state.clone();
+    let mut tip = SimTip::Ephemeral;
+    let mut priors: Vec<SimTip> = vec![];
+    let mut views = Vec::with_capacity(schedule.len());
+    let mut tips = Vec::with_capacity(schedule.len());
+    for op in schedule.iter() {
+        let retarget = match op {
+            SimOp::Retarget(target) => Some(match world.tip_of(target) {
+                Some(new_tip) => {
+                    priors.push(tip);
+                    let prior = std::mem::replace(&mut tip, new_tip);
+                    SimRetarget::Moved(world.id_of(prior))
+                }
+                None => SimRetarget::Rejected(target.clone()),
+            }),
+            SimOp::Restore => {
+                let prior = priors
+                    .pop()
+                    .expect("schedule restores more than it retargets");
+                let left = std::mem::replace(&mut tip, prior);
+                Some(SimRetarget::Moved(world.id_of(left)))
+            }
+            SimOp::Write(writes) => {
+                ephemeral_state.extend(writes.iter().cloned());
+                None
+            }
+        };
+        views.push(sim_model_view(world, &ephemeral_state, tip, retarget));
+        tips.push(tip);
+    }
+    (views, tips)
+}
+
+/// Blank the ephemeral block's own-height `get_block_at_height()` probe, an off-by-one that
+/// #7950 fixes.  Delete once #7950 lands.
+fn sim_mask_ephemeral_own_height(views: &mut [SimView], tips: &[SimTip]) {
+    for (view, tip) in views.iter_mut().zip(tips.iter()) {
+        if *tip == SimTip::Ephemeral {
+            let own_height = usize::try_from(view.height).unwrap();
+            view.blocks_at_height[own_height] = None;
+        }
+    }
+}
+
+fn sim_model_view(
+    world: &SimWorld,
+    ephemeral_state: &BTreeMap<String, String>,
+    tip: SimTip,
+    retarget: Option<SimRetarget>,
+) -> SimView {
+    let base_height = world.blocks[world.base].height;
+    let (height, state, ancestors) = match tip {
+        SimTip::Ephemeral => (
+            base_height + 1,
+            ephemeral_state,
+            world.ancestors_of(world.base),
+        ),
+        SimTip::Disk(i) => (
+            world.blocks[i].height,
+            &world.blocks[i].state,
+            world.ancestors_of(i),
+        ),
+    };
+    let values: Vec<Option<String>> = world.keys.iter().map(|k| state.get(k).cloned()).collect();
+    let blocks_at_height = (0..AT_BLOCK_SIM_HEIGHT_PROBES)
+        .map(|h| {
+            if tip == SimTip::Ephemeral && h == height {
+                return Some(world.ephemeral_id.clone());
+            }
+            ancestors
+                .iter()
+                .find(|&&i| world.blocks[i].height == h)
+                .map(|&i| world.blocks[i].id.clone())
+        })
+        .collect();
+    SimView {
+        retarget,
+        height,
+        values,
+        blocks_at_height,
+    }
+}
+
+/// Drive `store` as `at-block` does: retarget, then restore the returned tip.
+fn sim_run_store(
+    store: &mut dyn ClarityBackingStore,
+    keys: &[String],
+    schedule: &[SimOp],
+) -> Vec<SimView> {
+    let mut priors: Vec<StacksBlockId> = vec![];
+    let mut views = Vec::with_capacity(schedule.len());
+    for op in schedule.iter() {
+        let retarget = match op {
+            SimOp::Retarget(target) => Some(match store.set_block_hash(target.clone()) {
+                Ok(prior) => {
+                    priors.push(prior.clone());
+                    SimRetarget::Moved(prior)
+                }
+                Err(VmExecutionError::Runtime(RuntimeError::UnknownBlockHeaderHash(bhh), _)) => {
+                    SimRetarget::Rejected(StacksBlockId(bhh.0))
+                }
+                Err(e) => panic!("unexpected set_block_hash({target}) error: {e:?}"),
+            }),
+            SimOp::Restore => {
+                let Some(prior) = priors.pop() else {
+                    // The store rejected a retarget the model accepted, and the comparison
+                    // reports that step.
+                    break;
+                };
+                let left = store
+                    .set_block_hash(prior.clone())
+                    .unwrap_or_else(|e| panic!("failed to restore prior tip {prior}: {e:?}"));
+                Some(SimRetarget::Moved(left))
+            }
+            SimOp::Write(writes) => {
+                store.put_all_data(writes.clone()).unwrap();
+                None
+            }
+        };
+        views.push(sim_store_view(store, keys, retarget));
+    }
+    views
+}
+
+fn sim_store_view(
+    store: &mut dyn ClarityBackingStore,
+    keys: &[String],
+    retarget: Option<SimRetarget>,
+) -> SimView {
+    SimView {
+        retarget,
+        height: store.get_current_block_height(),
+        values: keys.iter().map(|k| store.get_data(k).unwrap()).collect(),
+        blocks_at_height: (0..AT_BLOCK_SIM_HEIGHT_PROBES)
+            .map(|h| store.get_block_at_height(h))
+            .collect(),
+    }
+}
+
+fn sim_assert_views_match(
+    seed: u64,
+    store_name: &str,
+    schedule: &[SimOp],
+    expected: &[SimView],
+    actual: &[SimView],
+) {
+    for (step, (expected_view, actual_view)) in expected.iter().zip(actual.iter()).enumerate() {
+        assert_eq!(
+            expected_view, actual_view,
+            "seed {seed}: {store_name} diverged from the model at step {step} ({:?})",
+            &schedule[step]
+        );
+    }
+    assert_eq!(
+        actual.len(),
+        schedule.len(),
+        "seed {seed}: {store_name} stopped early at step {}",
+        actual.len()
+    );
+}
+
+fn sim_run_seed(seed: u64) {
+    let _reporter = SimSeedReporter(seed);
+    let mut rng = ChaCha20Rng::seed_from_u64(seed);
+    let world = sim_build_world(&mut rng);
+    let schedule = sim_build_schedule(&mut rng, &world);
+
+    let path = format!("/tmp/test_ephemeral_at_block_simulation-{seed}.marf");
+    if fs::metadata(&path).is_ok() {
+        fs::remove_dir_all(&path).unwrap();
+    }
+    let mut marfed_kv = MarfedKV::open(
+        &path,
+        None,
+        Some(MARFOpenOpts::new(TrieHashCalculationMode::Deferred, false)),
+    )
+    .unwrap();
+    let staging_id = StacksBlockId([0xf0; 32]);
+    for block in world.blocks.iter() {
+        let parent_id = block
+            .parent
+            .map_or_else(StacksBlockId::sentinel, |p| world.blocks[p].id.clone());
+        let mut store = marfed_kv.begin(&parent_id, &staging_id);
+        store.put_all_data(block.writes.clone()).unwrap();
+        store.commit_to_processed_block(&block.id).unwrap();
+    }
+
+    let (mut expected, tips) = sim_run_model(&world, &schedule);
+    let base_id = world.blocks[world.base].id.clone();
+
+    // Validate the model against the canonical block-processing store first.
+    let mut canonical = marfed_kv.begin(&base_id, &world.ephemeral_id);
+    let canonical_views = sim_run_store(&mut canonical, &world.keys, &schedule);
+    canonical.drop_current_trie();
+    sim_assert_views_match(seed, "canonical", &schedule, &expected, &canonical_views);
+
+    let mut ephemeral = marfed_kv
+        .begin_ephemeral(&base_id, &world.ephemeral_id)
+        .unwrap();
+    let mut ephemeral_views = sim_run_store(&mut ephemeral, &world.keys, &schedule);
+    ephemeral.drop_current_trie();
+    sim_mask_ephemeral_own_height(&mut expected, &tips);
+    let checked_steps = ephemeral_views.len().min(tips.len());
+    sim_mask_ephemeral_own_height(
+        &mut ephemeral_views[..checked_steps],
+        &tips[..checked_steps],
+    );
+    sim_assert_views_match(seed, "ephemeral", &schedule, &expected, &ephemeral_views);
+
+    fs::remove_dir_all(&path).unwrap();
+}
+
+/// Seeded simulation of nested `at-block` on random forks: after every step, the ephemeral store
+/// must read the same data, height and height-to-block lookups as a reference model (#7713).
+#[test]
+fn test_ephemeral_at_block_simulation() {
+    let seeds: Vec<u64> = match std::env::var(AT_BLOCK_SIM_SEED_ENV) {
+        Ok(seed) => vec![seed
+            .parse()
+            .unwrap_or_else(|e| panic!("{AT_BLOCK_SIM_SEED_ENV}={seed} is not a u64: {e}"))],
+        Err(_) => (0..AT_BLOCK_SIM_SEED_COUNT).collect(),
+    };
+    for seed in seeds {
+        sim_run_seed(seed);
     }
 }
 
