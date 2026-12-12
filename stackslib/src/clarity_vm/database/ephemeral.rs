@@ -21,11 +21,11 @@ use clarity::vm::database::sqlite::{
     sqlite_insert_metadata,
 };
 use clarity::vm::database::{ClarityBackingStore, SpecialCaseHandler, SqliteConnection};
-use clarity::vm::errors::{RuntimeError, VmExecutionError, VmInternalError};
+use clarity::vm::errors::{VmExecutionError, VmInternalError};
 use clarity::vm::types::QualifiedContractIdentifier;
 use rusqlite::{self, Connection};
 use stacks_common::codec::StacksMessageCodec;
-use stacks_common::types::chainstate::{BlockHeaderHash, StacksBlockId, TrieHash};
+use stacks_common::types::chainstate::{StacksBlockId, TrieHash};
 use stacks_common::types::sqlite::NO_PARAMS;
 use stacks_marf::marf::{MarfConnection, MarfTransaction, MARF};
 use stacks_marf::{Error, MARFValue};
@@ -315,6 +315,22 @@ impl<'a> EphemeralMarfStore<'a> {
         }
     }
 
+    /// Assert the read-only MARF reads at `base_tip` if the open tip is ephemeral, and at the
+    /// open tip otherwise.  Reads that fall through to the read-only MARF rely on this.
+    fn assert_tips_consistent(&self) {
+        let expected_read_only_tip = match &self.open_tip {
+            EphemeralTip::Ram(_) => &self.base_tip,
+            EphemeralTip::Disk(tip) => tip,
+        };
+        assert_eq!(
+            self.read_only_marf.get_chain_tip(),
+            expected_read_only_tip,
+            "FATAL: ephemeral MARF store read-only tip diverged from open tip {:?} (base tip {})",
+            &self.open_tip,
+            &self.base_tip
+        );
+    }
+
     /// Helper function to implement a generic getter over the MARF for data that could be stored
     /// in the ephemeral MARF, but if not, could be stored in the read-only MARF.  `tx_getter`
     /// reads from the ephemeral MARF, and `marf_getter` reads from the read-only MARF.
@@ -349,11 +365,7 @@ impl<'a> EphemeralMarfStore<'a> {
             return Ok(Some(value));
         }
 
-        // Due to the way we implemented `.set_block_hash()`, the read-only
-        // MARF's tip will be set to `base_tip` if the open tip was ephemeral.
-        // Otherwise, it'll be set to the tip that was last opeend.  Either way,
-        // the correct tip has been set in `self.read_only_marf` that `.get_data_from_path()`
-        // will work as expected.
+        self.assert_tips_consistent();
         marf_getter(&mut self.read_only_marf, key)
     }
 }
@@ -364,41 +376,27 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
     ///
     /// Returns Ok(old-chain-tip) on success.
     /// Returns Err(..) if the given chain tip does not exist or is on a different fork (e.g. is
-    /// not an ancestor of this struct's tip).
+    /// not an ancestor of this struct's tip).  On error, the open tip is unchanged.
     fn set_block_hash(&mut self, bhh: StacksBlockId) -> Result<StacksBlockId, VmExecutionError> {
+        self.assert_tips_consistent();
+
         if self.is_ephemeral_tip(&bhh)? {
             // open the disk-backed MARF to the base tip, so we can carry out reads on disk-backed
             // data in the event that a read on a key is `None` for the ephemeral MARF.
             self.read_only_marf.set_block_hash(self.base_tip.clone())?;
 
             // update ephemeral MARF open tip
-            let old_tip =
-                mem::replace(&mut self.open_tip, EphemeralTip::Ram(bhh.clone())).into_block_id();
-            self.open_tip = EphemeralTip::Ram(bhh);
-            return Ok(old_tip);
+            let old_tip = mem::replace(&mut self.open_tip, EphemeralTip::Ram(bhh));
+            self.assert_tips_consistent();
+            return Ok(old_tip.into_block_id());
         }
 
-        // this bhh is not ephemeral, so it might be disk-backed.
-        self.read_only_marf
-            .check_ancestor_block_hash(&bhh)
-            .map_err(|e| match e {
-                Error::NotFoundError => {
-                    test_debug!("No such block {:?} (NotFoundError)", &bhh);
-                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
-                }
-                Error::NonMatchingForks(_bh1, _bh2) => {
-                    test_debug!(
-                        "No such block {:?} (NonMatchingForks({}, {}))",
-                        &bhh,
-                        BlockHeaderHash(_bh1),
-                        BlockHeaderHash(_bh2)
-                    );
-                    RuntimeError::UnknownBlockHeaderHash(BlockHeaderHash(bhh.0))
-                }
-                _ => panic!("ERROR: Unexpected MARF failure: {}", e),
-            })?;
+        // Disk-backed: move the read-only MARF too, so fall-through reads resolve at `bhh`.
+        // Errors, moving nothing, if `bhh` is not an ancestor of `base_tip`.
+        self.read_only_marf.set_block_hash(bhh.clone())?;
 
         let old_tip = mem::replace(&mut self.open_tip, EphemeralTip::Disk(bhh));
+        self.assert_tips_consistent();
         Ok(old_tip.into_block_id())
     }
 
@@ -581,11 +579,7 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
             return Some(block_id);
         }
 
-        // Due to the way we implemented `.set_block_hash()`, the read-only
-        // MARF's tip will be set to `base_tip` if the open tip was ephemeral.
-        // Otherwise, it'll be set to the tip that was last opeend.  Either way,
-        // the correct tip has been set in `self.read_only_marf` that `.get_block_at_height()`
-        // will work as expected.
+        self.assert_tips_consistent();
         self.read_only_marf.get_block_at_height(height)
     }
 
@@ -663,6 +657,7 @@ impl ClarityBackingStore for EphemeralMarfStore<'_> {
             return height;
         }
 
+        self.assert_tips_consistent();
         self.read_only_marf.get_current_block_height()
     }
 

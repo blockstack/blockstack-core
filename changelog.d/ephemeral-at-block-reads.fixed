@@ -1,0 +1,1 @@
+Fixed `at-block` in `/v3/blocks/replay`, `/v3/blocks/simulate` and `/v3/transactions/simulate`: reads inside `at-block` now resolve at the named block, as they do during block processing, instead of at the parent of the replayed or simulated block ([#7713](https://github.com/stacks-network/stacks-core/issues/7713)).
